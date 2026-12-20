@@ -1,0 +1,1017 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  AlertCircle,
+  BookmarkCheck,
+  CheckCircle2,
+  CreditCard,
+  Loader2,
+  Minus,
+  PackageOpen,
+  Plus,
+  Printer,
+  RotateCcw,
+  Save,
+  Search,
+  ShoppingBag,
+  Smartphone,
+  Store,
+  Trash2,
+  User,
+  Wallet,
+  X,
+} from 'lucide-react'
+import { api, formatDateTime, formatINR } from '../api'
+
+const DRAFT_STORAGE_KEY = 'novamart_pos_draft_v1'
+
+const PAYMENT_OPTIONS = [
+  { id: 'UPI', label: 'UPI', icon: Smartphone },
+  { id: 'CARD', label: 'Card', icon: CreditCard },
+  { id: 'CASH', label: 'Cash', icon: Wallet },
+]
+
+function round2(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100
+}
+
+function getCategoryAccent(category) {
+  const palette = [
+    'bg-orange-50 text-orange-700 border-orange-200',
+    'bg-emerald-50 text-emerald-700 border-emerald-200',
+    'bg-sky-50 text-sky-700 border-sky-200',
+    'bg-amber-50 text-amber-700 border-amber-200',
+    'bg-violet-50 text-violet-700 border-violet-200',
+    'bg-rose-50 text-rose-700 border-rose-200',
+  ]
+  const str = String(category || 'General')
+  let hash = 0
+  for (let i = 0; i < str.length; i += 1) hash = (hash * 31 + str.charCodeAt(i)) % palette.length
+  return palette[hash]
+}
+
+function ReceiptModal({ receipt, autoPrint, onClose }) {
+  useEffect(() => {
+    if (receipt && autoPrint) {
+      const t = setTimeout(() => window.print(), 350)
+      return () => clearTimeout(t)
+    }
+    return undefined
+  }, [receipt, autoPrint])
+
+  if (!receipt) return null
+  const { bill, items, firehose } = receipt
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 backdrop-blur-[2px] p-4">
+      <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-[#E5E7EB]">
+        {/* Modal Header (hidden in print) */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5E7EB] bg-[#F0FDF4] no-print">
+          <div className="flex items-center gap-2 text-[#16A34A]">
+            <CheckCircle2 className="h-5 w-5" />
+            <span className="text-sm font-bold">Bill Streamed to Firehose</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-lg text-[#6B7280] hover:bg-white hover:text-[#111827]"
+            aria-label="Close receipt"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Printable Tax Invoice */}
+        <div id="printable-receipt" className="p-5 text-[#111827]">
+          <div className="text-center pb-3 border-b border-dashed border-[#D1D5DB]">
+            <div className="inline-flex items-center justify-center h-9 w-9 rounded-xl bg-[#F97316] text-white font-extrabold text-sm mb-1.5">
+              NM
+            </div>
+            <h3 className="text-base font-extrabold tracking-tight">NovaMart Retail Pvt. Ltd.</h3>
+            <p className="text-[11px] text-[#6B7280]">{bill.store_label}</p>
+            <p className="text-[10px] text-[#9CA3AF] mt-0.5">GST Tax Invoice • Real-Time POS</p>
+          </div>
+
+          <div className="py-3 border-b border-dashed border-[#D1D5DB] text-[11px] space-y-1">
+            <div className="flex justify-between">
+              <span className="text-[#6B7280]">Bill ID</span>
+              <span className="font-mono font-semibold">{bill.bill_id}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#6B7280]">Timestamp (UTC)</span>
+              <span className="tabular-nums">{formatDateTime(bill.bill_ts)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#6B7280]">Customer</span>
+              <span className="font-medium">{bill.customer_name}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#6B7280]">Payment Mode</span>
+              <span className="inline-flex items-center rounded bg-[#FFF7ED] px-1.5 py-0.5 text-[10px] font-bold text-[#F97316]">
+                {bill.payment_mode}
+              </span>
+            </div>
+          </div>
+
+          {/* Itemized table */}
+          <div className="py-3 border-b border-dashed border-[#D1D5DB]">
+            <table className="w-full text-[11px]">
+              <thead>
+                <tr className="text-[#6B7280] border-b border-[#F3F4F6]">
+                  <th className="text-left pb-1.5 font-semibold">Item</th>
+                  <th className="text-right pb-1.5 font-semibold">Qty</th>
+                  <th className="text-right pb-1.5 font-semibold">GST</th>
+                  <th className="text-right pb-1.5 font-semibold">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F9FAFB]">
+                {items.map((item) => (
+                  <tr key={item.line_no}>
+                    <td className="py-1.5 pr-2">
+                      <div className="font-medium text-[#111827] leading-tight">
+                        {item.product_name}
+                      </div>
+                      <div className="text-[10px] text-[#6B7280] tabular-nums">
+                        {formatINR(item.unit_price)}
+                        {item.discount_pct > 0 ? ` • ${item.discount_pct}% off` : ''}
+                      </div>
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums align-top">{item.quantity}</td>
+                    <td className="py-1.5 text-right tabular-nums text-[#6B7280] align-top">
+                      {item.gst_rate_pct}%
+                    </td>
+                    <td className="py-1.5 text-right font-semibold tabular-nums align-top">
+                      {formatINR(item.line_total)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Totals */}
+          <div className="py-3 space-y-1 text-[12px] tabular-nums border-b border-dashed border-[#D1D5DB]">
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Subtotal</span>
+              <span>{formatINR(bill.subtotal)}</span>
+            </div>
+            <div className="flex justify-between text-[#16A34A]">
+              <span>Product Discount</span>
+              <span>- {formatINR(bill.total_discount)}</span>
+            </div>
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Taxable Amount</span>
+              <span>{formatINR(bill.taxable_amount)}</span>
+            </div>
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Total GST</span>
+              <span>{formatINR(bill.total_gst)}</span>
+            </div>
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Round Off</span>
+              <span>{bill.round_off >= 0 ? '+' : ''}{formatINR(bill.round_off)}</span>
+            </div>
+            <div className="flex justify-between text-[16px] font-extrabold text-[#111827] pt-2 border-t border-[#E5E7EB]">
+              <span>Grand Total</span>
+              <span className="text-[#F97316]">{formatINR(bill.grand_total)}</span>
+            </div>
+          </div>
+
+          {/* Firehose Ingestion Confirmation */}
+          <div className="mt-3 rounded-xl bg-[#F9FAFB] border border-[#E5E7EB] p-3 text-[10px] space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[#374151]">Firehose Stream</span>
+              <span className="font-mono text-[#16A34A] font-semibold">
+                {firehose?.stream_name}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#6B7280]">RecordId: </span>
+              <span className="font-mono text-[#111827] break-all">{firehose?.record_id}</span>
+            </div>
+            <div>
+              <span className="text-[#6B7280]">Event ID: </span>
+              <span className="font-mono text-[#6B7280] break-all">{bill.event_id}</span>
+            </div>
+          </div>
+
+          <p className="text-center text-[10px] text-[#9CA3AF] mt-3">
+            Thank you for shopping at NovaMart!
+          </p>
+        </div>
+
+        {/* Footer Buttons */}
+        <div className="flex gap-2.5 p-4 border-t border-[#E5E7EB] bg-[#F9FAFB] no-print">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#111827] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1F2937] transition-colors"
+          >
+            <Printer className="h-4 w-4" />
+            Print Receipt
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 inline-flex items-center justify-center rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] transition-colors"
+          >
+            New Bill
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function POSBilling({ globalSearch, refreshTick, onRefreshingChange }) {
+  const [products, setProducts] = useState([])
+  const [categories, setCategories] = useState([])
+  const [brands, setBrands] = useState([])
+  const [cacheInfo, setCacheInfo] = useState({ cached: false, table: '', ttl: 60 })
+  const [stores, setStores] = useState([])
+  const [customers, setCustomers] = useState([])
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const [search, setSearch] = useState('')
+  const [selectedCategory, setSelectedCategory] = useState('All')
+  const [selectedBrand, setSelectedBrand] = useState('All')
+
+  // Order / Cart state
+  const [cart, setCart] = useState([])
+  const [storeKey, setStoreKey] = useState('')
+  const [customerKey, setCustomerKey] = useState('')
+  const [paymentMode, setPaymentMode] = useState('UPI')
+  const [draftSavedMsg, setDraftSavedMsg] = useState('')
+  const [hasDraft, setHasDraft] = useState(false)
+
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+  const [receipt, setReceipt] = useState(null)
+  const [autoPrint, setAutoPrint] = useState(false)
+
+  const effectiveSearch = search || globalSearch || ''
+
+  const loadCatalogAndMeta = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true)
+      setError('')
+      onRefreshingChange?.(true)
+      try {
+        const [prodRes, metaRes] = await Promise.all([
+          api.getProducts({ refresh: forceRefresh ? 'true' : undefined }),
+          api.getPosMeta({ refresh: forceRefresh ? 'true' : undefined }),
+        ])
+        setProducts(prodRes.products || [])
+        setCategories(prodRes.categories || [])
+        setBrands(prodRes.brands || [])
+        setCacheInfo({
+          cached: prodRes.cached,
+          table: prodRes.table_used,
+          ttl: prodRes.cache_ttl_seconds || 60,
+        })
+
+        const loadedStores = metaRes.stores || []
+        const loadedCustomers = metaRes.customers || []
+        setStores(loadedStores)
+        setCustomers(loadedCustomers)
+        setStoreKey((prev) => prev || String(loadedStores[0]?.store_key ?? 1))
+        setCustomerKey((prev) => prev || String(loadedCustomers[0]?.customer_key ?? 0))
+      } catch (err) {
+        setError(err.message || 'Failed to load catalog from Redshift Data API.')
+      } finally {
+        setLoading(false)
+        onRefreshingChange?.(false)
+      }
+    },
+    [onRefreshingChange],
+  )
+
+  useEffect(() => {
+    loadCatalogAndMeta(refreshTick > 0)
+  }, [loadCatalogAndMeta, refreshTick])
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(DRAFT_STORAGE_KEY)
+      setHasDraft(Boolean(saved))
+    } catch {
+      setHasDraft(false)
+    }
+  }, [])
+
+  const filteredProducts = useMemo(() => {
+    const q = effectiveSearch.trim().toLowerCase()
+    return products.filter((p) => {
+      if (selectedCategory !== 'All' && p.category !== selectedCategory) return false
+      if (selectedBrand !== 'All' && p.brand !== selectedBrand) return false
+      if (q) {
+        const match =
+          p.product_name.toLowerCase().includes(q) ||
+          p.brand.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          String(p.product_key).toLowerCase().includes(q) ||
+          (p.pack_size || '').toLowerCase().includes(q)
+        if (!match) return false
+      }
+      return true
+    })
+  }, [products, effectiveSearch, selectedCategory, selectedBrand])
+
+  const cartQtyByKey = useMemo(() => {
+    const map = {}
+    cart.forEach((item) => {
+      map[String(item.product_key)] = item.quantity
+    })
+    return map
+  }, [cart])
+
+  const addToCart = (product) => {
+    setSubmitError('')
+    setCart((prev) => {
+      const existing = prev.find((i) => String(i.product_key) === String(product.product_key))
+      if (existing) {
+        return prev.map((i) =>
+          String(i.product_key) === String(product.product_key)
+            ? { ...i, quantity: i.quantity + 1 }
+            : i,
+        )
+      }
+      return [
+        ...prev,
+        {
+          product_key: product.product_key,
+          product_name: product.product_name,
+          brand: product.brand,
+          pack_size: product.pack_size,
+          unit_price: Number(product.unit_price),
+          gst_rate_pct: Number(product.gst_rate_pct),
+          quantity: 1,
+          discount_pct: 0,
+        },
+      ]
+    })
+  }
+
+  const updateQty = (productKey, delta) => {
+    setCart((prev) =>
+      prev
+        .map((i) =>
+          String(i.product_key) === String(productKey)
+            ? { ...i, quantity: Math.max(0, i.quantity + delta) }
+            : i,
+        )
+        .filter((i) => i.quantity > 0),
+    )
+  }
+
+  const updateDiscount = (productKey, rawVal) => {
+    const parsed = rawVal === '' ? 0 : Math.min(100, Math.max(0, Number(rawVal) || 0))
+    setCart((prev) =>
+      prev.map((i) =>
+        String(i.product_key) === String(productKey) ? { ...i, discount_pct: parsed } : i,
+      ),
+    )
+  }
+
+  const removeItem = (productKey) => {
+    setCart((prev) => prev.filter((i) => String(i.product_key) !== String(productKey)))
+  }
+
+  const clearCart = () => {
+    setCart([])
+    setSubmitError('')
+  }
+
+  const totals = useMemo(() => {
+    let subtotal = 0
+    let totalDiscount = 0
+    let taxableAmount = 0
+    let totalGst = 0
+    let rawGrand = 0
+
+    cart.forEach((item) => {
+      const gross = round2(item.unit_price * item.quantity)
+      const disc = round2((gross * item.discount_pct) / 100)
+      const taxable = round2(gross - disc)
+      const gst = round2((taxable * item.gst_rate_pct) / 100)
+      const lineTotal = round2(taxable + gst)
+
+      subtotal = round2(subtotal + gross)
+      totalDiscount = round2(totalDiscount + disc)
+      taxableAmount = round2(taxableAmount + taxable)
+      totalGst = round2(totalGst + gst)
+      rawGrand = round2(rawGrand + lineTotal)
+    })
+
+    const grandTotal = Math.round(rawGrand)
+    const roundOff = round2(grandTotal - rawGrand)
+    return {
+      subtotal,
+      totalDiscount,
+      taxableAmount,
+      totalGst,
+      roundOff,
+      grandTotal,
+      itemCount: cart.reduce((acc, i) => acc + i.quantity, 0),
+    }
+  }, [cart])
+
+  const handleSaveDraft = () => {
+    if (cart.length === 0) return
+    try {
+      localStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({ cart, storeKey, customerKey, paymentMode, savedAt: new Date().toISOString() }),
+      )
+      setHasDraft(true)
+      setDraftSavedMsg('Draft saved locally')
+      setTimeout(() => setDraftSavedMsg(''), 2200)
+    } catch {
+      setDraftSavedMsg('Could not save draft')
+    }
+  }
+
+  const handleLoadDraft = () => {
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY)
+      if (!raw) return
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed.cart)) setCart(parsed.cart)
+      if (parsed.storeKey) setStoreKey(String(parsed.storeKey))
+      if (parsed.customerKey) setCustomerKey(String(parsed.customerKey))
+      if (parsed.paymentMode) setPaymentMode(parsed.paymentMode)
+      setDraftSavedMsg('Draft restored')
+      setTimeout(() => setDraftSavedMsg(''), 2200)
+    } catch {
+      setDraftSavedMsg('Failed to restore draft')
+    }
+  }
+
+  const handleCheckout = async (shouldPrint) => {
+    if (cart.length === 0 || submitting) return
+    setAutoPrint(shouldPrint)
+    setSubmitting(true)
+    setSubmitError('')
+
+    const selectedStoreObj = stores.find((s) => String(s.store_key) === String(storeKey))
+    const selectedCustObj = customers.find((c) => String(c.customer_key) === String(customerKey))
+
+    try {
+      const payload = {
+        store_key: selectedStoreObj ? selectedStoreObj.store_key : Number(storeKey) || 1,
+        customer_key: selectedCustObj ? selectedCustObj.customer_key : Number(customerKey) || 0,
+        payment_mode: paymentMode,
+        store_label: selectedStoreObj?.label || `Store #${storeKey}`,
+        customer_name: selectedCustObj?.label || 'Walk-in Customer',
+        items: cart.map((i) => ({
+          product_key: i.product_key,
+          product_name: i.product_name,
+          quantity: i.quantity,
+          discount_pct: Number(i.discount_pct) || 0,
+          unit_price: i.unit_price,
+          gst_rate_pct: i.gst_rate_pct,
+        })),
+      }
+      const res = await api.submitBill(payload)
+      setReceipt(res)
+      setCart([])
+      try {
+        localStorage.removeItem(DRAFT_STORAGE_KEY)
+        setHasDraft(false)
+      } catch {
+        // ignore storage error
+      }
+    } catch (err) {
+      setSubmitError(err.message || 'Failed to stream bill to Amazon Data Firehose.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col xl:flex-row gap-4 h-full min-h-0">
+      {/* Left / Center Product Catalog Panel */}
+      <div className="flex-1 min-w-0 flex flex-col gap-3">
+        {/* Filter Toolbar Card */}
+        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 shadow-card space-y-3 shrink-0">
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            {/* Search */}
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9CA3AF]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by product name, brand, pack size, or SKU..."
+                className="w-full h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-8 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9CA3AF] hover:text-[#111827]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            {/* Category Dropdown */}
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 text-[13px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316] focus:bg-white min-w-[155px]"
+              aria-label="Filter by category"
+            >
+              <option value="All">All Categories</option>
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            {/* Brand Dropdown */}
+            <select
+              value={selectedBrand}
+              onChange={(e) => setSelectedBrand(e.target.value)}
+              className="h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 text-[13px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316] focus:bg-white min-w-[145px]"
+              aria-label="Filter by brand"
+            >
+              <option value="All">All Brands</option>
+              {brands.map((brand) => (
+                <option key={brand} value={brand}>
+                  {brand}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Horizontal Category Filter Pills */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {['All', ...categories].map((cat) => {
+              const active = selectedCategory === cat
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition-all ${
+                    active
+                      ? 'bg-[#F97316] text-white shadow-sm'
+                      : 'bg-[#F5F6F8] text-[#374151] hover:bg-[#E5E7EB]/70'
+                  }`}
+                >
+                  {cat}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Meta status strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7280] pt-0.5">
+            <span>
+              Showing <strong className="text-[#111827] tabular-nums">{filteredProducts.length}</strong> of{' '}
+              <strong className="text-[#111827] tabular-nums">{products.length}</strong> products
+            </span>
+            <div className="flex items-center gap-2">
+              {cacheInfo.table && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#F9FAFB] border border-[#E5E7EB] px-2 py-0.5 font-mono text-[10px] text-[#374151]">
+                  {cacheInfo.table}
+                </span>
+              )}
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                  cacheInfo.cached
+                    ? 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
+                    : 'bg-[#FFF7ED] text-[#F97316] border-[#FED7AA]'
+                }`}
+              >
+                {cacheInfo.cached ? `Cached (${cacheInfo.ttl}s TTL)` : 'Fresh from Redshift'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Product Grid Area */}
+        <div className="flex-1 min-h-0">
+          {loading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 gap-3">
+              {Array.from({ length: 8 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-[158px] rounded-2xl border border-[#E5E7EB] bg-white p-4 animate-pulse"
+                >
+                  <div className="h-4 w-20 rounded-full bg-[#F3F4F6]" />
+                  <div className="mt-3 h-4 w-3/4 rounded bg-[#F3F4F6]" />
+                  <div className="mt-2 h-3 w-1/2 rounded bg-[#F3F4F6]" />
+                  <div className="mt-8 flex justify-between items-center">
+                    <div className="h-5 w-16 rounded bg-[#F3F4F6]" />
+                    <div className="h-9 w-9 rounded-full bg-[#F3F4F6]" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : error ? (
+            <div className="rounded-2xl border border-red-200 bg-white p-8 text-center shadow-card">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-[#EF4444]">
+                <AlertCircle className="h-6 w-6" />
+              </div>
+              <h3 className="text-sm font-bold text-[#111827]">Could not load product catalog</h3>
+              <p className="mt-1 text-xs text-[#6B7280] max-w-md mx-auto">{error}</p>
+              <button
+                type="button"
+                onClick={() => loadCatalogAndMeta(true)}
+                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#F97316] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EA580C]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Retry Connection
+              </button>
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-10 text-center shadow-card">
+              <PackageOpen className="mx-auto h-10 w-10 text-[#9CA3AF]" />
+              <h3 className="mt-3 text-sm font-bold text-[#111827]">No matching products</h3>
+              <p className="mt-1 text-xs text-[#6B7280]">
+                Try clearing your search or selecting a different category or brand.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('')
+                  setSelectedCategory('All')
+                  setSelectedBrand('All')
+                }}
+                className="mt-4 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3.5 py-2 text-xs font-semibold text-[#111827] hover:bg-[#F3F4F6]"
+              >
+                Reset Filters
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 gap-3 pb-20 xl:pb-4">
+              {filteredProducts.map((product) => {
+                const qtyInCart = cartQtyByKey[String(product.product_key)] || 0
+                const hasMrpSavings = product.mrp > product.unit_price
+                return (
+                  <div
+                    key={product.product_key}
+                    className={`group relative flex flex-col justify-between rounded-2xl border bg-white p-3.5 shadow-card transition-all hover:shadow-md hover:border-[#F97316]/50 ${
+                      qtyInCart > 0 ? 'border-[#F97316] ring-1 ring-[#F97316]/20' : 'border-[#E5E7EB]'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold truncate max-w-[68%] ${getCategoryAccent(
+                            product.category,
+                          )}`}
+                        >
+                          {product.category}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[10px] font-semibold text-[#374151] tabular-nums">
+                          GST {Number(product.gst_rate_pct)}%
+                        </span>
+                      </div>
+
+                      <h4 className="mt-2.5 text-[13px] font-bold text-[#111827] leading-snug line-clamp-2 min-h-[36px]">
+                        {product.product_name}
+                      </h4>
+
+                      <p className="mt-1 text-[11px] text-[#6B7280] truncate">
+                        {product.brand}
+                        {product.pack_size ? ` • ${product.pack_size}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t border-[#F3F4F6] flex items-end justify-between gap-2">
+                      <div>
+                        <div className="text-[16px] font-extrabold text-[#F97316] tabular-nums leading-tight">
+                          {formatINR(product.unit_price)}
+                        </div>
+                        <div className="text-[10px] text-[#9CA3AF] tabular-nums leading-tight mt-0.5">
+                          {hasMrpSavings ? (
+                            <span className="line-through">MRP {formatINR(product.mrp)}</span>
+                          ) : (
+                            <span>MRP {formatINR(product.mrp)}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => addToCart(product)}
+                        className="relative flex h-9 w-9 items-center justify-center rounded-full bg-[#F97316] text-white shadow-sm hover:bg-[#EA580C] active:scale-95 transition-all shrink-0"
+                        aria-label={`Add ${product.product_name} to bill`}
+                      >
+                        <Plus className="h-4 w-4 stroke-[2.5]" />
+                        {qtyInCart > 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#111827] px-1 text-[10px] font-bold text-white tabular-nums ring-2 ring-white">
+                            {qtyInCart}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Active Order Panel */}
+      <aside className="w-full xl:w-[390px] shrink-0 flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-card xl:sticky xl:top-0 xl:max-h-[calc(100vh-104px)] overflow-hidden">
+        {/* Order Header */}
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB] shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF7ED] text-[#F97316]">
+              <ShoppingBag className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-[14px] font-bold text-[#111827] leading-tight">Active Order</h3>
+              <p className="text-[11px] text-[#6B7280] tabular-nums">
+                {cart.length} lines • {totals.itemCount} units
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {hasDraft && cart.length === 0 && (
+              <button
+                type="button"
+                onClick={handleLoadDraft}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 py-1 text-[11px] font-semibold text-[#374151] hover:bg-[#F3F4F6]"
+              >
+                <BookmarkCheck className="h-3.5 w-3.5 text-[#F97316]" />
+                Restore
+              </button>
+            )}
+            {cart.length > 0 && (
+              <button
+                type="button"
+                onClick={clearCart}
+                className="rounded-lg px-2 py-1 text-[11px] font-semibold text-[#EF4444] hover:bg-red-50 transition-colors"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Store, Customer & Payment Selectors */}
+        <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] space-y-2.5 shrink-0">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
+                <Store className="h-3 w-3" /> Store
+              </label>
+              <select
+                value={storeKey}
+                onChange={(e) => setStoreKey(e.target.value)}
+                className="w-full h-9 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
+              >
+                {stores.map((s) => (
+                  <option key={s.store_key} value={s.store_key}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
+                <User className="h-3 w-3" /> Customer
+              </label>
+              <select
+                value={customerKey}
+                onChange={(e) => setCustomerKey(e.target.value)}
+                className="w-full h-9 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
+              >
+                {customers.map((c) => (
+                  <option key={c.customer_key} value={c.customer_key}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Payment mode pills */}
+          <div>
+            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
+              Payment Mode
+            </p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {PAYMENT_OPTIONS.map((opt) => {
+                const Icon = opt.icon
+                const active = paymentMode === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPaymentMode(opt.id)}
+                    className={`flex items-center justify-center gap-1.5 h-9 rounded-xl text-[12px] font-semibold border transition-all ${
+                      active
+                        ? 'bg-[#F97316] border-[#F97316] text-white shadow-sm'
+                        : 'bg-white border-[#E5E7EB] text-[#374151] hover:border-[#F97316]/50'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Cart Line Items */}
+        <div className="flex-1 overflow-y-auto px-4 py-2.5 divide-y divide-[#F3F4F6] min-h-[160px]">
+          {cart.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-full py-8 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F5F6F8] text-[#9CA3AF]">
+                <ShoppingBag className="h-6 w-6" />
+              </div>
+              <p className="mt-2.5 text-[13px] font-semibold text-[#374151]">Cart is empty</p>
+              <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                Tap the orange <span className="font-bold text-[#F97316]">+</span> button on any product card to add it.
+              </p>
+            </div>
+          ) : (
+            cart.map((item) => {
+              const gross = round2(item.unit_price * item.quantity)
+              const disc = round2((gross * item.discount_pct) / 100)
+              const taxable = round2(gross - disc)
+              const gst = round2((taxable * item.gst_rate_pct) / 100)
+              const lineTotal = round2(taxable + gst)
+
+              return (
+                <div key={item.product_key} className="py-2.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[12px] font-bold text-[#111827] leading-tight truncate">
+                        {item.product_name}
+                      </p>
+                      <p className="text-[10px] text-[#6B7280] tabular-nums mt-0.5">
+                        {formatINR(item.unit_price)} × {item.quantity} • GST {item.gst_rate_pct}%
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[12px] font-bold text-[#111827] tabular-nums">
+                        {formatINR(lineTotal)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.product_key)}
+                        className="p-1 rounded-lg text-[#EF4444] hover:bg-red-50 transition-colors"
+                        aria-label={`Remove ${item.product_name}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    {/* Quantity stepper */}
+                    <div className="inline-flex items-center rounded-lg border border-[#E5E7EB] bg-[#F9FAFB]">
+                      <button
+                        type="button"
+                        onClick={() => updateQty(item.product_key, -1)}
+                        className="flex h-7 w-7 items-center justify-center text-[#374151] hover:bg-[#E5E7EB]/60 rounded-l-lg"
+                        aria-label="Decrease quantity"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="w-8 text-center text-[12px] font-bold text-[#111827] tabular-nums">
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateQty(item.product_key, 1)}
+                        className="flex h-7 w-7 items-center justify-center text-[#374151] hover:bg-[#E5E7EB]/60 rounded-r-lg"
+                        aria-label="Increase quantity"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    {/* Discount % input */}
+                    <div className="inline-flex items-center gap-1.5 text-[11px] text-[#6B7280]">
+                      <span>Disc %</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={item.discount_pct}
+                        onChange={(e) => updateDiscount(item.product_key, e.target.value)}
+                        className="h-7 w-14 rounded-lg border border-[#E5E7EB] bg-white px-2 text-right text-[11px] font-semibold text-[#111827] tabular-nums focus:outline-none focus:border-[#F97316]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        {/* Calculation Summary + Action Buttons */}
+        <div className="border-t border-[#E5E7EB] bg-[#F9FAFB] px-4 py-3 space-y-2.5 shrink-0">
+          {draftSavedMsg && (
+            <div className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1.5 text-[11px] font-semibold text-[#16A34A] text-center">
+              {draftSavedMsg}
+            </div>
+          )}
+
+          {submitError && (
+            <div className="flex items-start gap-2 rounded-lg bg-red-50 border border-red-200 px-2.5 py-2 text-[11px] text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#EF4444]" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
+          <div className="space-y-1 text-[12px] tabular-nums">
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Subtotal</span>
+              <span className="font-medium text-[#111827]">{formatINR(totals.subtotal)}</span>
+            </div>
+            <div className="flex justify-between text-[#16A34A]">
+              <span>Product Discount</span>
+              <span className="font-medium">- {formatINR(totals.totalDiscount)}</span>
+            </div>
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Taxable Amount</span>
+              <span className="font-medium text-[#111827]">{formatINR(totals.taxableAmount)}</span>
+            </div>
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Total GST</span>
+              <span className="font-medium text-[#111827]">{formatINR(totals.totalGst)}</span>
+            </div>
+            <div className="flex justify-between text-[#6B7280]">
+              <span>Round Off</span>
+              <span className="font-medium text-[#111827]">
+                {totals.roundOff >= 0 ? '+' : ''}{formatINR(totals.roundOff)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between pt-2 border-t border-[#E5E7EB]">
+              <span className="text-[14px] font-bold text-[#111827]">Grand Total</span>
+              <span className="text-[20px] font-extrabold text-[#F97316]">
+                {formatINR(totals.grandTotal)}
+              </span>
+            </div>
+          </div>
+
+          {/* Action buttons */}
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleSaveDraft}
+              disabled={cart.length === 0 || submitting}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#111827] px-2 py-2.5 text-[11px] font-semibold text-white hover:bg-[#1F2937] disabled:opacity-45 transition-colors"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>Save Draft</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleCheckout(false)}
+              disabled={cart.length === 0 || submitting}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#F97316] px-2 py-2.5 text-[11px] font-semibold text-white hover:bg-[#EA580C] disabled:opacity-45 transition-colors shadow-sm"
+            >
+              {submitting && !autoPrint ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CreditCard className="h-3.5 w-3.5" />
+              )}
+              <span>Bill & Payment</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleCheckout(true)}
+              disabled={cart.length === 0 || submitting}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#16A34A] px-2 py-2.5 text-[11px] font-semibold text-white hover:bg-[#15803D] disabled:opacity-45 transition-colors shadow-sm"
+            >
+              {submitting && autoPrint ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Printer className="h-3.5 w-3.5" />
+              )}
+              <span>Bill & Print</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Receipt Modal */}
+      <ReceiptModal
+        receipt={receipt}
+        autoPrint={autoPrint}
+        onClose={() => {
+          setReceipt(null)
+          setAutoPrint(false)
+        }}
+      />
+    </div>
+  )
+}
