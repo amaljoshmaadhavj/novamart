@@ -1,8 +1,10 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { api } from './api'
+import { AuthProvider, useAuth } from './context/AuthContext'
 import Sidebar from './components/Sidebar'
 import TopBar from './components/TopBar'
 import FloatingAIChat from './components/FloatingAIChat'
+import AuthPage from './pages/AuthPage'
 import POSBilling from './pages/POSBilling'
 
 // Lazy-load secondary & Recharts-heavy pages so the initial POS checkout renders immediately.
@@ -32,13 +34,21 @@ function PageFallbackSkeleton() {
   )
 }
 
-export default function App() {
+function AuthenticatedConsole() {
+  const { user, canAccessPage, canUseAIChat } = useAuth()
   const [activePage, setActivePage] = useState('pos')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [globalSearch, setGlobalSearch] = useState('')
   const [refreshTick, setRefreshTick] = useState(0)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [health, setHealth] = useState(null)
+
+  // Guard restricted routes: always bounce unauthorized page selections back to Point of Sale.
+  useEffect(() => {
+    if (!canAccessPage(activePage)) {
+      setActivePage('pos')
+    }
+  }, [user, activePage, canAccessPage])
 
   // Lightweight local FastAPI health check on mount (does NOT query Redshift).
   const fetchHealth = useCallback(async () => {
@@ -59,13 +69,18 @@ export default function App() {
     fetchHealth()
   }, [fetchHealth])
 
-  const handlePageSelect = useCallback((pageId) => {
-    setActivePage(pageId)
-    setGlobalSearch('')
-  }, [])
+  const handlePageSelect = useCallback(
+    (pageId) => {
+      setActivePage(canAccessPage(pageId) ? pageId : 'pos')
+      setGlobalSearch('')
+    },
+    [canAccessPage],
+  )
+
+  const effectivePage = canAccessPage(activePage) ? activePage : 'pos'
 
   const renderPage = () => {
-    switch (activePage) {
+    switch (effectivePage) {
       case 'pos':
         return (
           <POSBilling
@@ -81,7 +96,7 @@ export default function App() {
             globalSearch={globalSearch}
             refreshTick={refreshTick}
             onRefreshingChange={setIsRefreshing}
-            onNavigateBills={() => setActivePage('live_bills')}
+            onNavigateBills={canAccessPage('live_bills') ? () => handlePageSelect('live_bills') : undefined}
           />
         )
       case 'live_bills':
@@ -91,7 +106,7 @@ export default function App() {
             globalSearch={globalSearch}
             refreshTick={refreshTick}
             onRefreshingChange={setIsRefreshing}
-            onNavigateOverview={() => setActivePage('stream')}
+            onNavigateOverview={canAccessPage('stream') ? () => handlePageSelect('stream') : undefined}
           />
         )
       case 'batch':
@@ -99,7 +114,8 @@ export default function App() {
           <BatchDashboard
             refreshTick={refreshTick}
             onRefreshingChange={setIsRefreshing}
-            onNavigate={setActivePage}
+            onNavigate={handlePageSelect}
+            canAccessSync={canAccessPage('pipeline')}
           />
         )
       case 'inventory':
@@ -139,7 +155,7 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#F5F6F8]">
       <Sidebar
-        activePage={activePage}
+        activePage={effectivePage}
         onSelectPage={handlePageSelect}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -147,7 +163,7 @@ export default function App() {
 
       <div className="flex flex-1 flex-col min-w-0 h-full overflow-hidden">
         <TopBar
-          activePage={activePage}
+          activePage={effectivePage}
           globalSearch={globalSearch}
           onGlobalSearchChange={setGlobalSearch}
           onRefresh={handleManualRefresh}
@@ -158,9 +174,13 @@ export default function App() {
 
         <main
           className={
-            activePage === 'pos'
-              ? 'flex-1 min-h-0 overflow-y-auto xl:overflow-hidden p-3 lg:p-3.5 xl:pb-[60px]'
-              : 'flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 pb-24'
+            effectivePage === 'pos'
+              ? canUseAIChat
+                ? 'flex-1 min-h-0 overflow-y-auto xl:overflow-hidden p-3 lg:p-3.5 xl:pb-[60px]'
+                : 'flex-1 min-h-0 overflow-y-auto xl:overflow-hidden p-3 lg:p-3.5'
+              : canUseAIChat
+                ? 'flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 pb-24'
+                : 'flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 pb-6'
           }
         >
           <Suspense fallback={<PageFallbackSkeleton />}>
@@ -169,7 +189,21 @@ export default function App() {
         </main>
       </div>
 
-      <FloatingAIChat compact={activePage === 'pos'} />
+      {/* Floating AI Chat strictly restricted to Store Manager and Admin roles */}
+      {canUseAIChat && <FloatingAIChat compact={effectivePage === 'pos'} />}
     </div>
+  )
+}
+
+function AppGate() {
+  const { isAuthenticated } = useAuth()
+  return isAuthenticated ? <AuthenticatedConsole /> : <AuthPage />
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppGate />
+    </AuthProvider>
   )
 }

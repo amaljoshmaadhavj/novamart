@@ -54,7 +54,7 @@ function KpiCard({ title, value, subtitle, icon: Icon, accent = 'charcoal' }) {
   )
 }
 
-export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavigate }) {
+export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavigate, canAccessSync = true }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -116,7 +116,7 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {onNavigate && (
+          {onNavigate && canAccessSync && (
             <button
               type="button"
               onClick={() => onNavigate('pipeline')}
