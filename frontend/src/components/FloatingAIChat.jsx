@@ -119,7 +119,7 @@ function ResultTablePreview({ columns, rows, rowCount }) {
   )
 }
 
-export default function FloatingAIChat({ defaultMode = 'all' }) {
+export default function FloatingAIChat({ defaultMode = 'all', compact = false }) {
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState(defaultMode)
   const [input, setInput] = useState('')
@@ -404,7 +404,9 @@ export default function FloatingAIChat({ defaultMode = 'all' }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="fixed bottom-4 right-4 sm:right-5 z-50 flex h-12 w-12 items-center justify-center rounded-full bg-[#F97316] text-white shadow-float hover:bg-[#EA580C] hover:scale-105 active:scale-95 transition-all"
+        className={`fixed right-4 z-50 flex items-center justify-center rounded-full bg-[#F97316] text-white shadow-float hover:bg-[#EA580C] hover:scale-105 active:scale-95 transition-all ${
+          compact ? 'bottom-2.5 h-11 w-11' : 'bottom-4 sm:right-5 h-12 w-12'
+        }`}
         aria-label={open ? 'Close AI Analytics Chat' : 'Open AI Analytics Chat'}
         title="NovaMart AI Assistant"
       >

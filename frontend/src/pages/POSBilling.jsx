@@ -520,9 +520,9 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
   }
 
   return (
-    <div className="flex flex-col xl:flex-row gap-4 min-h-0 pb-20 xl:pb-16">
+    <div className="flex flex-col xl:flex-row gap-3.5 xl:h-full min-h-0 pb-20 xl:pb-0">
       {/* Left / Center Product Catalog Panel */}
-      <div className="flex-1 min-w-0 flex flex-col gap-3">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-3">
         {/* Filter Toolbar Card */}
         <div className="rounded-2xl border border-[#E5E7EB] bg-white p-3.5 shadow-card space-y-3 shrink-0">
           <div className="flex flex-col sm:flex-row gap-2.5">
@@ -623,7 +623,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
 
         {/* Product Grid Area */}
-        <div className="flex-1 min-h-0">
+        <div className="xl:flex-1 xl:min-h-0 xl:overflow-y-auto xl:pr-1">
           {loading ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 gap-3">
               {Array.from({ length: 8 }).map((_, idx) => (
@@ -748,17 +748,17 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
       </div>
 
-      {/* Right Active Order Panel (sized to clear bottom-right floating AI chat button) */}
-      <aside className="w-full xl:w-[390px] shrink-0 flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-card xl:sticky xl:top-0 xl:max-h-[calc(100vh-168px)] mb-16 xl:mb-0 overflow-hidden">
+      {/* Right Active Order Panel (flex column sized to viewport with fixed footer buttons) */}
+      <aside className="w-full xl:w-[376px] xl:h-full min-h-0 shrink-0 flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-card overflow-hidden">
         {/* Order Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB] shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF7ED] text-[#F97316]">
-              <ShoppingBag className="h-4 w-4" />
+        <div className="flex items-center justify-between px-3.5 py-2 border-b border-[#E5E7EB] shrink-0">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#FFF7ED] text-[#F97316]">
+              <ShoppingBag className="h-3.5 w-3.5" />
             </div>
             <div>
-              <h3 className="text-[14px] font-bold text-[#111827] leading-tight">Active Order</h3>
-              <p className="text-[11px] text-[#6B7280] tabular-nums">
+              <h3 className="text-[13px] font-bold text-[#111827] leading-tight">Active Order</h3>
+              <p className="text-[10px] text-[#6B7280] tabular-nums leading-tight">
                 {cart.length} lines • {totals.itemCount} units
               </p>
             </div>
@@ -787,16 +787,16 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
 
         {/* Store, Customer & Payment Selectors */}
-        <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] space-y-2.5 shrink-0">
+        <div className="px-3.5 py-2 border-b border-[#E5E7EB] bg-[#F9FAFB] space-y-2 shrink-0">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
+              <label className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
                 <Store className="h-3 w-3" /> Store
               </label>
               <select
                 value={storeKey}
                 onChange={(e) => setStoreKey(e.target.value)}
-                className="w-full h-9 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
+                className="w-full h-8 rounded-lg border border-[#E5E7EB] bg-white px-2 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
               >
                 {stores.map((s) => (
                   <option key={s.store_key} value={s.store_key}>
@@ -806,13 +806,13 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               </select>
             </div>
             <div>
-              <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
+              <label className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
                 <User className="h-3 w-3" /> Customer
               </label>
               <select
                 value={customerKey}
                 onChange={(e) => setCustomerKey(e.target.value)}
-                className="w-full h-9 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
+                className="w-full h-8 rounded-lg border border-[#E5E7EB] bg-white px-2 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
               >
                 {customers.map((c) => (
                   <option key={c.customer_key} value={c.customer_key}>
@@ -825,7 +825,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
           {/* Payment mode pills */}
           <div>
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
+            <p className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
               Payment Mode
             </p>
             <div className="grid grid-cols-3 gap-1.5">
@@ -837,7 +837,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
                     key={opt.id}
                     type="button"
                     onClick={() => setPaymentMode(opt.id)}
-                    className={`flex items-center justify-center gap-1.5 h-9 rounded-xl text-[12px] font-semibold border transition-all ${
+                    className={`flex items-center justify-center gap-1.5 h-8 rounded-lg text-[11px] font-semibold border transition-all ${
                       active
                         ? 'bg-[#F97316] border-[#F97316] text-white shadow-sm'
                         : 'bg-white border-[#E5E7EB] text-[#374151] hover:border-[#F97316]/50'
@@ -853,13 +853,13 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
 
         {/* Cart Line Items */}
-        <div className="flex-1 overflow-y-auto px-4 py-2.5 divide-y divide-[#F3F4F6] min-h-[160px]">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2 divide-y divide-[#F3F4F6]">
           {cart.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full py-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F5F6F8] text-[#9CA3AF]">
-                <ShoppingBag className="h-6 w-6" />
+            <div className="flex flex-col items-center justify-center h-full py-4 text-center">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#F5F6F8] text-[#9CA3AF]">
+                <ShoppingBag className="h-5 w-5" />
               </div>
-              <p className="mt-2.5 text-[13px] font-semibold text-[#374151]">Cart is empty</p>
+              <p className="mt-2 text-[12px] font-semibold text-[#374151]">Cart is empty</p>
               <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
                 Tap the orange <span className="font-bold text-[#F97316]">+</span> button on any product card to add it.
               </p>
@@ -943,21 +943,21 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
 
         {/* Calculation Summary + Action Buttons */}
-        <div className="border-t border-[#E5E7EB] bg-[#F9FAFB] px-4 py-3 space-y-2.5 shrink-0">
+        <div className="border-t border-[#E5E7EB] bg-[#F9FAFB] px-3.5 py-2 space-y-1.5 shrink-0">
           {draftSavedMsg && (
-            <div className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1.5 text-[11px] font-semibold text-[#16A34A] text-center">
+            <div className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2 py-1 text-[10px] font-semibold text-[#16A34A] text-center">
               {draftSavedMsg}
             </div>
           )}
 
           {submitError && (
-            <div className="flex items-start gap-2 rounded-lg bg-red-50 border border-red-200 px-2.5 py-2 text-[11px] text-red-700">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#EF4444]" />
+            <div className="flex items-start gap-1.5 rounded-lg bg-red-50 border border-red-200 px-2 py-1.5 text-[10px] text-red-700">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#EF4444]" />
               <span>{submitError}</span>
             </div>
           )}
 
-          <div className="space-y-1 text-[12px] tabular-nums">
+          <div className="space-y-0.5 text-[11px] tabular-nums">
             <div className="flex justify-between text-[#6B7280]">
               <span>Subtotal</span>
               <span className="font-medium text-[#111827]">{formatINR(totals.subtotal)}</span>
@@ -980,21 +980,21 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
                 {totals.roundOff >= 0 ? '+' : ''}{formatINR(totals.roundOff)}
               </span>
             </div>
-            <div className="flex items-center justify-between pt-2 border-t border-[#E5E7EB]">
-              <span className="text-[14px] font-bold text-[#111827]">Grand Total</span>
-              <span className="text-[20px] font-extrabold text-[#F97316]">
+            <div className="flex items-center justify-between pt-1.5 mt-0.5 border-t border-[#E5E7EB]">
+              <span className="text-[13px] font-bold text-[#111827]">Grand Total</span>
+              <span className="text-[18px] font-extrabold text-[#F97316] leading-tight">
                 {formatINR(totals.grandTotal)}
               </span>
             </div>
           </div>
 
           {/* Action buttons */}
-          <div className="grid grid-cols-3 gap-2 pt-1">
+          <div className="grid grid-cols-3 gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={handleSaveDraft}
               disabled={cart.length === 0 || submitting}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#111827] px-2 py-2.5 text-[11px] font-semibold text-white hover:bg-[#1F2937] disabled:opacity-45 transition-colors"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#111827] px-2 py-2 text-[11px] font-semibold text-white hover:bg-[#1F2937] disabled:opacity-45 transition-colors"
             >
               <Save className="h-3.5 w-3.5" />
               <span>Save Draft</span>
@@ -1004,7 +1004,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               type="button"
               onClick={() => handleCheckout(false)}
               disabled={cart.length === 0 || submitting}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#F97316] px-2 py-2.5 text-[11px] font-semibold text-white hover:bg-[#EA580C] disabled:opacity-45 transition-colors shadow-sm"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#F97316] px-2 py-2 text-[11px] font-semibold text-white hover:bg-[#EA580C] disabled:opacity-45 transition-colors shadow-sm"
             >
               {submitting && !autoPrint ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1018,7 +1018,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               type="button"
               onClick={() => handleCheckout(true)}
               disabled={cart.length === 0 || submitting}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#16A34A] px-2 py-2.5 text-[11px] font-semibold text-white hover:bg-[#15803D] disabled:opacity-45 transition-colors shadow-sm"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#16A34A] px-2 py-2 text-[11px] font-semibold text-white hover:bg-[#15803D] disabled:opacity-45 transition-colors shadow-sm"
             >
               {submitting && autoPrint ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -156,14 +156,20 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-5 pb-24">
+        <main
+          className={
+            activePage === 'pos'
+              ? 'flex-1 min-h-0 overflow-y-auto xl:overflow-hidden p-3 lg:p-3.5 xl:pb-[60px]'
+              : 'flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 pb-24'
+          }
+        >
           <Suspense fallback={<PageFallbackSkeleton />}>
             {renderPage()}
           </Suspense>
         </main>
       </div>
 
-      <FloatingAIChat />
+      <FloatingAIChat compact={activePage === 'pos'} />
     </div>
   )
 }
