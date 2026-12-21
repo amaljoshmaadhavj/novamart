@@ -1,14 +1,36 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { api } from './api'
 import Sidebar from './components/Sidebar'
 import TopBar from './components/TopBar'
 import FloatingAIChat from './components/FloatingAIChat'
 import POSBilling from './pages/POSBilling'
-import StreamDashboard from './pages/StreamDashboard'
-import BatchDashboard from './pages/BatchDashboard'
-import Inventory from './pages/Inventory'
-import SalesHistory from './pages/SalesHistory'
-import PipelineControl from './pages/PipelineControl'
+
+// Lazy-load secondary & Recharts-heavy pages so the initial POS checkout renders immediately.
+const StreamDashboard = lazy(() => import('./pages/StreamDashboard'))
+const BatchDashboard = lazy(() => import('./pages/BatchDashboard'))
+const Inventory = lazy(() => import('./pages/Inventory'))
+const SalesHistory = lazy(() => import('./pages/SalesHistory'))
+const PipelineControl = lazy(() => import('./pages/PipelineControl'))
+
+function PageFallbackSkeleton() {
+  return (
+    <div className="space-y-4 animate-pulse">
+      <div className="h-16 rounded-2xl border border-[#E5E7EB] bg-white" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="h-24 rounded-2xl border border-[#E5E7EB] bg-white p-4">
+            <div className="h-3 w-24 rounded bg-[#F3F4F6]" />
+            <div className="mt-3 h-6 w-32 rounded bg-[#F3F4F6]" />
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <div className="xl:col-span-2 h-72 rounded-2xl border border-[#E5E7EB] bg-white" />
+        <div className="h-72 rounded-2xl border border-[#E5E7EB] bg-white" />
+      </div>
+    </div>
+  )
+}
 
 export default function App() {
   const [activePage, setActivePage] = useState('pos')
@@ -134,8 +156,10 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-5">
-          {renderPage()}
+        <main className="flex-1 overflow-y-auto p-4 lg:p-5 pb-24">
+          <Suspense fallback={<PageFallbackSkeleton />}>
+            {renderPage()}
+          </Suspense>
         </main>
       </div>
 

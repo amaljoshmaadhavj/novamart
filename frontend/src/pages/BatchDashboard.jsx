@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Boxes,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   IndianRupee,
   Layers,
@@ -56,6 +58,7 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [showDataSources, setShowDataSources] = useState(false)
 
   const loadData = useCallback(
     async (force = false) => {
@@ -66,7 +69,7 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
         const res = await api.getBatchDashboard({ refresh: force ? 'true' : undefined })
         setData(res)
       } catch (err) {
-        setError(err.message || 'Failed to load batch warehouse dashboard.')
+        setError(err.message || 'Failed to load sales analytics.')
       } finally {
         setLoading(false)
         onRefreshingChange?.(false)
@@ -85,6 +88,8 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
   const invHealth = data?.inventory_health || {}
   const tableStatus = data?.table_status || {}
   const resolvedTables = data?.resolved_tables || {}
+  const connectedCount = Object.values(tableStatus).filter(Boolean).length
+  const totalExpected = Object.keys(tableStatus).length
 
   const invPieData = [
     { name: 'In Stock', value: invHealth.in_stock || 0, color: '#16A34A' },
@@ -99,14 +104,14 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#111827] px-2.5 py-1 text-[11px] font-bold text-white">
             <Layers className="h-3 w-3 text-[#F97316]" />
-            BATCH WAREHOUSE
+            ANALYTICS
           </span>
           <div>
             <h2 className="text-[14px] font-bold text-[#111827] leading-tight">
-              Gold Layer Batch Analytics
+              Sales Analytics
             </h2>
             <p className="text-[11px] text-[#6B7280]">
-              Loaded via AWS Step Functions &amp; Glue ETL into Amazon Redshift
+              Historical revenue, category performance, and stock insights
             </p>
           </div>
         </div>
@@ -117,7 +122,7 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
               onClick={() => onNavigate('pipeline')}
               className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-[12px] font-semibold text-[#111827] hover:bg-[#F3F4F6]"
             >
-              Pipeline Control
+              Data Sync
             </button>
           )}
           <button
@@ -132,43 +137,10 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
         </div>
       </div>
 
-      {/* Table Status Chips */}
-      {data && (
-        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E5E7EB] bg-white px-4 py-2.5 shadow-card">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#6B7280] mr-1">
-            <Database className="h-3.5 w-3.5" />
-            Detected Warehouse Tables:
-          </span>
-          {Object.entries(tableStatus).map(([label, present]) => (
-            <span
-              key={label}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-medium ${
-                present
-                  ? 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
-                  : 'bg-[#F9FAFB] text-[#9CA3AF] border-[#E5E7EB]'
-              }`}
-              title={present ? `Resolved to ${resolvedTables[label]}` : 'Table not present in schema'}
-            >
-              {present ? (
-                <CheckCircle2 className="h-3 w-3 text-[#16A34A]" />
-              ) : (
-                <XCircle className="h-3 w-3 text-[#9CA3AF]" />
-              )}
-              {resolvedTables[label] || label}
-            </span>
-          ))}
-          {data.last_updated && (
-            <span className="ml-auto text-[10px] text-[#9CA3AF] tabular-nums">
-              Refreshed {formatDateTime(data.last_updated)}
-            </span>
-          )}
-        </div>
-      )}
-
       {error ? (
         <div className="rounded-2xl border border-red-200 bg-white p-8 text-center shadow-card">
           <AlertCircle className="mx-auto h-10 w-10 text-[#EF4444]" />
-          <h3 className="mt-3 text-sm font-bold text-[#111827]">Could not query batch warehouse</h3>
+          <h3 className="mt-3 text-sm font-bold text-[#111827]">Could not load sales analytics</h3>
           <p className="mt-1 text-xs text-[#6B7280] max-w-lg mx-auto">{error}</p>
         </div>
       ) : (
@@ -176,9 +148,9 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
           {/* KPIs */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
             <KpiCard
-              title="Batch Sales Revenue"
+              title="Total Revenue"
               value={formatINR(kpis.batch_revenue || 0)}
-              subtitle={tableStatus.fact_sales ? `From ${resolvedTables.fact_sales}` : 'fact_sales not found'}
+              subtitle="Net historical sales revenue"
               icon={IndianRupee}
               accent="orange"
             />
@@ -192,14 +164,12 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
             <KpiCard
               title="Registered Customers"
               value={formatNumber(kpis.total_customers || 0)}
-              subtitle={
-                tableStatus.dim_customers ? `From ${resolvedTables.dim_customers}` : 'dim_customers not found'
-              }
+              subtitle="Active loyalty & store profiles"
               icon={Users}
               accent="green"
             />
             <KpiCard
-              title="Catalog SKUs & Alerts"
+              title="Active SKUs"
               value={formatNumber(kpis.total_skus || 0)}
               subtitle={`${formatNumber(kpis.low_stock_count || 0)} low • ${formatNumber(
                 kpis.out_of_stock_count || 0,
@@ -215,22 +185,20 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
             <div className="xl:col-span-2 rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card">
               <div className="mb-3">
                 <h3 className="text-[14px] font-bold text-[#111827]">Category Sales Performance</h3>
-                <p className="text-[11px] text-[#6B7280]">Batch warehouse revenue grouped by product category</p>
+                <p className="text-[11px] text-[#6B7280]">Net revenue grouped by product category</p>
               </div>
               <div className="h-[270px]">
                 {loading ? (
                   <div className="h-full flex items-center justify-center text-xs text-[#9CA3AF]">
                     <Loader2 className="h-5 w-5 animate-spin text-[#F97316] mr-2" />
-                    Loading warehouse metrics...
+                    Loading sales analytics...
                   </div>
                 ) : categorySales.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center px-4">
                     <Boxes className="h-8 w-8 text-[#D1D5DB] mb-2" />
-                    <p className="text-xs font-semibold text-[#374151]">No batch category sales available</p>
+                    <p className="text-xs font-semibold text-[#374151]">No category sales available</p>
                     <p className="text-[11px] text-[#9CA3AF] mt-1 max-w-sm">
-                      {tableStatus.fact_sales
-                        ? 'The batch sales table is currently empty or lacks category/product_key mapping.'
-                        : 'Run the batch pipeline from Pipeline Control once fact_sales is configured.'}
+                      Run a sync from Data Sync once historical sales data is ready.
                     </p>
                   </div>
                 ) : (
@@ -288,10 +256,10 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
                   <div className="h-full flex flex-col items-center justify-center text-center px-3">
                     <Package className="h-8 w-8 text-[#D1D5DB] mb-2" />
                     <p className="text-xs font-semibold text-[#374151]">
-                      {invHealth.table_present ? 'Inventory table is empty' : 'fact_inventory not found'}
+                      {invHealth.table_present ? 'No stock snapshot records' : 'Inventory feed unavailable'}
                     </p>
                     <p className="text-[11px] text-[#9CA3AF] mt-1">
-                      Inventory health will appear after batch ETL loads stock snapshots.
+                      Stock health will appear after the next scheduled sync.
                     </p>
                   </div>
                 ) : (
@@ -344,11 +312,11 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
             </div>
           </div>
 
-          {/* Daily Batch Sales Trend */}
+          {/* Daily Sales Trend */}
           <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card">
             <div className="mb-3">
-              <h3 className="text-[14px] font-bold text-[#111827]">Daily Warehouse Sales Trend</h3>
-              <p className="text-[11px] text-[#6B7280]">Last 14 recorded days in the Gold layer</p>
+              <h3 className="text-[14px] font-bold text-[#111827]">Daily Revenue Trend</h3>
+              <p className="text-[11px] text-[#6B7280]">Last 14 recorded sales days</p>
             </div>
             <div className="h-[220px]">
               {loading ? (
@@ -357,7 +325,7 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
                 </div>
               ) : dailyTrend.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-xs text-[#9CA3AF]">
-                  No daily trend records available in the batch warehouse yet.
+                  No daily sales trend records available yet.
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
@@ -390,6 +358,57 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
               )}
             </div>
           </div>
+
+          {/* Subtle collapsible Data Sources footer toggle */}
+          {data && (
+            <div className="rounded-xl border border-[#E5E7EB] bg-white/80 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowDataSources((v) => !v)}
+                className="w-full flex items-center justify-between px-4 py-2 text-[11px] font-medium text-[#6B7280] hover:bg-[#F9FAFB] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Database className="h-3.5 w-3.5" />
+                  <span>
+                    Data Sources ({connectedCount}/{totalExpected} connected)
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-2 tabular-nums">
+                  {data.last_updated && (
+                    <span className="hidden sm:inline text-[10px] text-[#9CA3AF]">
+                      Updated {formatDateTime(data.last_updated)}
+                    </span>
+                  )}
+                  {showDataSources ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </span>
+              </button>
+              {showDataSources && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-[#E5E7EB] px-4 py-2.5 bg-[#F9FAFB]">
+                  {Object.entries(tableStatus).map(([label, present]) => (
+                    <span
+                      key={label}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-medium ${
+                        present
+                          ? 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
+                          : 'bg-white text-[#9CA3AF] border-[#E5E7EB]'
+                      }`}
+                    >
+                      {present ? (
+                        <CheckCircle2 className="h-3 w-3 text-[#16A34A]" />
+                      ) : (
+                        <XCircle className="h-3 w-3 text-[#9CA3AF]" />
+                      )}
+                      {resolvedTables[label] || label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>

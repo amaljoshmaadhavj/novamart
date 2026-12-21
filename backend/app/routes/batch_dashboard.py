@@ -77,14 +77,24 @@ def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
         scols = aws_client.get_table_columns(sales_table)
         rev_col = _pick_col(
             scols,
-            ["net_sales", "total_amount", "line_total", "revenue", "sales_amount", "grand_total", "amount"],
+            [
+                "net_amount",
+                "net_sales",
+                "total_amount",
+                "line_total",
+                "revenue",
+                "sales_amount",
+                "grand_total",
+                "gross_amount",
+                "amount",
+            ],
         )
         qty_col = _pick_col(scols, ["quantity", "qty", "units_sold", "units"])
         order_col = _pick_col(scols, ["order_id", "invoice_id", "bill_id", "transaction_id", "sale_id"])
         pk_col = _pick_col(scols, ["product_key", "product_id", "sku"])
         cat_col_direct = _pick_col(scols, ["category", "category_name", "product_category"])
         date_col = _pick_col(scols, ["sale_date", "order_date", "bill_ts", "date", "transaction_date", "created_at"])
-        date_key_col = _pick_col(scols, ["date_key"])
+        date_key_col = _pick_col(scols, ["order_date_key", "date_key", "sale_date_key", "bill_date_key"])
 
         rev_expr = f"COALESCE(SUM({quote_ident(rev_col)}), 0)" if rev_col else "0"
         qty_expr = f"COALESCE(SUM({quote_ident(qty_col)}), 0)" if qty_col else "0"
@@ -236,7 +246,16 @@ def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
         icols = aws_client.get_table_columns(inv_table)
         stock_col = _pick_col(
             icols,
-            ["closing_stock", "stock_qty", "on_hand_qty", "quantity_on_hand", "qty_on_hand", "stock", "quantity"],
+            [
+                "stock_on_hand",
+                "closing_stock",
+                "stock_qty",
+                "on_hand_qty",
+                "quantity_on_hand",
+                "qty_on_hand",
+                "stock",
+                "quantity",
+            ],
         )
         reorder_col = _pick_col(icols, ["reorder_level", "reorder_point", "min_stock", "safety_stock"])
         if stock_col:
@@ -309,10 +328,19 @@ def get_inventory(
     sk_col = _pick_col(icols, ["store_key", "store_id", "warehouse_id"])
     stock_col = _pick_col(
         icols,
-        ["closing_stock", "stock_qty", "on_hand_qty", "quantity_on_hand", "qty_on_hand", "stock", "quantity"],
+        [
+            "stock_on_hand",
+            "closing_stock",
+            "stock_qty",
+            "on_hand_qty",
+            "quantity_on_hand",
+            "qty_on_hand",
+            "stock",
+            "quantity",
+        ],
     )
     reorder_col = _pick_col(icols, ["reorder_level", "reorder_point", "min_stock", "safety_stock"])
-    updated_col = _pick_col(icols, ["snapshot_date", "as_of_date", "updated_at", "date_key"])
+    updated_col = _pick_col(icols, ["snapshot_date_key", "snapshot_date", "as_of_date", "updated_at", "date_key"])
 
     prod_table = aws_client.find_existing_table(
         ["gold_dim_product", "dim_product", "dim_products"]
@@ -522,7 +550,7 @@ def get_sales_history(
         for c in cols
         if any(tok in c.lower() for tok in ("id", "key", "mode", "category", "name", "date", "bill"))
     ][:5]
-    order_col = _pick_col(cols, ["sale_date", "order_date", "bill_ts", "date", "date_key", "created_at", "sale_id", "order_id"])
+    order_col = _pick_col(cols, ["order_date_key", "sale_date", "order_date", "bill_ts", "date", "date_key", "created_at", "sale_id", "order_id", "transaction_id"])
     pay_col = _pick_col(cols, ["payment_mode", "payment_method", "payment_type"])
 
     where_parts = []

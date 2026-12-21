@@ -208,7 +208,7 @@ export default function FloatingAIChat({ defaultMode = 'all' }) {
       {/* Slide-over / docked floating chat drawer */}
       {open && (
         <div
-          className="fixed bottom-24 right-4 sm:right-6 z-50 flex flex-col w-[430px] max-w-[calc(100vw-32px)] h-[610px] max-h-[calc(100vh-120px)] rounded-2xl border border-[#E5E7EB] bg-white shadow-float overflow-hidden"
+          className="fixed bottom-20 right-4 sm:right-5 z-50 flex flex-col w-[430px] max-w-[calc(100vw-32px)] h-[600px] max-h-[calc(100vh-110px)] rounded-2xl border border-[#E5E7EB] bg-white shadow-float overflow-hidden"
           role="dialog"
           aria-label="NovaMart AI Analytics Chat"
         >
@@ -404,17 +404,17 @@ export default function FloatingAIChat({ defaultMode = 'all' }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[#F97316] text-white shadow-float hover:bg-[#EA580C] hover:scale-105 active:scale-95 transition-all"
+        className="fixed bottom-4 right-4 sm:right-5 z-50 flex h-12 w-12 items-center justify-center rounded-full bg-[#F97316] text-white shadow-float hover:bg-[#EA580C] hover:scale-105 active:scale-95 transition-all"
         aria-label={open ? 'Close AI Analytics Chat' : 'Open AI Analytics Chat'}
-        title="NovaMart AI Analytics Chat"
+        title="NovaMart AI Assistant"
       >
         {open ? (
-          <X className="h-6 w-6" />
+          <X className="h-5 w-5" />
         ) : (
           <>
-            <MessageSquareText className="h-6 w-6" />
-            <span className="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#16A34A] ring-2 ring-white">
-              <Sparkles className="h-2.5 w-2.5 text-white" />
+            <MessageSquareText className="h-5 w-5" />
+            <span className="absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[#16A34A] ring-2 ring-white">
+              <Sparkles className="h-2 w-2 text-white" />
             </span>
           </>
         )}

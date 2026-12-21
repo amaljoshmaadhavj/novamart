@@ -76,6 +76,7 @@ class NovaMartAWSClient:
         # In-memory TTL cache for schema discovery to protect Redshift RPU credits.
         self._schema_cache_data: dict[str, list[dict[str, str]]] | None = None
         self._schema_cache_ts: float = 0.0
+        self._schema_fetch_lock = threading.Lock()
 
     def _get_redshift_client(self):
         if self._redshift_data is None:
@@ -175,7 +176,7 @@ class NovaMartAWSClient:
                     status_code=400,
                 )
             time.sleep(poll_interval)
-            poll_interval = min(poll_interval * 1.35, 1.25)
+            poll_interval = min(poll_interval * 1.15, 0.5)
         else:
             try:
                 client.cancel_statement(Id=statement_id)
@@ -247,31 +248,42 @@ class NovaMartAWSClient:
             ):
                 return self._schema_cache_data
 
-        sql = """
-            SELECT table_name, column_name, data_type, ordinal_position
-            FROM information_schema.columns
-            WHERE table_schema = :schema_name
-            ORDER BY table_name, ordinal_position
-        """
-        result = self.execute_query(
-            sql, parameters=[param_str("schema_name", settings.redshift_schema)]
-        )
+        # Serialize cold schema fetches so parallel startup endpoints share one query.
+        with self._schema_fetch_lock:
+            now = time.monotonic()
+            with self._lock:
+                if (
+                    not force_refresh
+                    and self._schema_cache_data is not None
+                    and (now - self._schema_cache_ts) < settings.schema_cache_ttl_seconds
+                ):
+                    return self._schema_cache_data
 
-        tables: dict[str, list[dict[str, str]]] = {}
-        for row in result["rows"]:
-            tname = str(row["table_name"])
-            tables.setdefault(tname, []).append(
-                {
-                    "name": str(row["column_name"]),
-                    "type": str(row["data_type"]),
-                }
+            sql = """
+                SELECT table_name, column_name, data_type, ordinal_position
+                FROM information_schema.columns
+                WHERE table_schema = :schema_name
+                ORDER BY table_name, ordinal_position
+            """
+            result = self.execute_query(
+                sql, parameters=[param_str("schema_name", settings.redshift_schema)]
             )
 
-        with self._lock:
-            self._schema_cache_data = tables
-            self._schema_cache_ts = time.monotonic()
+            tables: dict[str, list[dict[str, str]]] = {}
+            for row in result["rows"]:
+                tname = str(row["table_name"])
+                tables.setdefault(tname, []).append(
+                    {
+                        "name": str(row["column_name"]),
+                        "type": str(row["data_type"]),
+                    }
+                )
 
-        return tables
+            with self._lock:
+                self._schema_cache_data = tables
+                self._schema_cache_ts = time.monotonic()
+
+            return tables
 
     def get_table_columns(self, table_name: str, force_refresh: bool = False) -> list[str]:
         meta = self.get_schema_metadata(force_refresh=force_refresh)

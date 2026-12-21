@@ -88,10 +88,10 @@ function BillDetailModal({ billId, onClose }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 backdrop-blur-[2px] p-4">
       <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5E7EB] bg-[#F9FAFB]">
-          <div>
-            <h3 className="text-sm font-bold text-[#111827]">Live Bill Details</h3>
-            <p className="font-mono text-[11px] text-[#6B7280]">{billId}</p>
-          </div>
+        <div>
+          <h3 className="text-sm font-bold text-[#111827]">Transaction Details</h3>
+          <p className="font-mono text-[11px] text-[#6B7280]">{billId}</p>
+        </div>
           <button
             type="button"
             onClick={onClose}
@@ -286,15 +286,16 @@ export default function StreamDashboard({
       <div className="flex items-center gap-3">
         <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1 text-[11px] font-bold text-[#16A34A]">
           <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
-          REAL-TIME STREAM
+          LIVE
         </span>
         <div>
           <h2 className="text-[14px] font-bold text-[#111827] leading-tight">
-            {view === 'bills' ? 'Live Streamed Bills' : 'Real-Time POS Stream Analytics'}
+            {view === 'bills' ? 'Recent Transactions' : 'Live Overview'}
           </h2>
           <p className="text-[11px] text-[#6B7280]">
-            Source: <code className="font-mono text-[#374151]">novamart.pos_bills</code> &amp;{' '}
-            <code className="font-mono text-[#374151]">novamart.pos_bill_items</code> • Manual refresh only
+            {view === 'bills'
+              ? 'Latest completed POS orders • Manual refresh enabled'
+              : 'Real-time sales, GST, and payment activity • Manual refresh enabled'}
           </p>
         </div>
       </div>
@@ -306,7 +307,7 @@ export default function StreamDashboard({
             onClick={onNavigateBills}
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-[12px] font-semibold text-[#111827] hover:bg-[#F3F4F6]"
           >
-            All Live Bills
+            All Transactions
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         )}
@@ -317,7 +318,7 @@ export default function StreamDashboard({
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-[12px] font-semibold text-[#111827] hover:bg-[#F3F4F6]"
           >
             <Activity className="h-3.5 w-3.5 text-[#F97316]" />
-            Overview
+            Live Overview
           </button>
         )}
         <button
@@ -520,28 +521,28 @@ export default function StreamDashboard({
         <KpiCard
           title="Live Revenue"
           value={formatINR(kpis.live_revenue || 0)}
-          subtitle="Gross grand total streamed"
+          subtitle="Completed order total"
           icon={IndianRupee}
           accent="orange"
         />
         <KpiCard
-          title="Total Live Bills"
+          title="Live Orders"
           value={formatNumber(kpis.total_bills || 0)}
-          subtitle="Distinct POS bills ingested"
+          subtitle="Distinct POS orders synced"
           icon={ReceiptText}
           accent="charcoal"
         />
         <KpiCard
-          title="Avg Bill Value"
+          title="Avg Order Value"
           value={formatINR(kpis.avg_bill_value || 0)}
-          subtitle="Per transaction average"
+          subtitle="Per order average"
           icon={ShoppingBag}
           accent="blue"
         />
         <KpiCard
-          title="Total GST Collected"
+          title="GST Collected"
           value={formatINR(kpis.total_gst || 0)}
-          subtitle="Cumulative tax on live bills"
+          subtitle="Cumulative tax on orders"
           icon={Percent}
           accent="green"
         />
@@ -553,8 +554,8 @@ export default function StreamDashboard({
         <div className="xl:col-span-2 rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card">
           <div className="flex items-center justify-between mb-3">
             <div>
-              <h3 className="text-[14px] font-bold text-[#111827]">Hourly Bill Revenue Trend</h3>
-              <p className="text-[11px] text-[#6B7280]">Last 24 active billing buckets (INR)</p>
+              <h3 className="text-[14px] font-bold text-[#111827]">Hourly Revenue Trend</h3>
+              <p className="text-[11px] text-[#6B7280]">Last 24 active billing hours (INR)</p>
             </div>
             {dashboard?.last_updated && (
               <span className="text-[10px] text-[#9CA3AF] tabular-nums">
@@ -683,8 +684,8 @@ export default function StreamDashboard({
         {/* Top 5 Live Selling Products */}
         <div className="xl:col-span-2 rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-card">
           <div className="mb-3">
-            <h3 className="text-[14px] font-bold text-[#111827]">Top 5 Live Selling Products</h3>
-            <p className="text-[11px] text-[#6B7280]">By line revenue in pos_bill_items</p>
+            <h3 className="text-[14px] font-bold text-[#111827]">Top 5 Selling Products</h3>
+            <p className="text-[11px] text-[#6B7280]">Ranked by live order revenue</p>
           </div>
           <div className="h-[270px]">
             {loading ? (
@@ -730,8 +731,8 @@ export default function StreamDashboard({
         <div className="xl:col-span-3 rounded-2xl border border-[#E5E7EB] bg-white shadow-card overflow-hidden flex flex-col">
           <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB]">
             <div>
-              <h3 className="text-[14px] font-bold text-[#111827]">Recent Streamed Bills</h3>
-              <p className="text-[11px] text-[#6B7280]">Latest events landed in Redshift</p>
+              <h3 className="text-[14px] font-bold text-[#111827]">Latest Transactions</h3>
+              <p className="text-[11px] text-[#6B7280]">Most recent completed POS orders</p>
             </div>
             {recentBills.length > 0 && (
               <button

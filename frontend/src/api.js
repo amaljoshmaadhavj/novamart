@@ -1,34 +1,78 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 
-async function request(path, options = {}) {
-  const url = `${API_BASE}${path}`
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-    ...options,
-  })
+// In-flight GET request deduplication so React StrictMode double-mounts never send duplicate Redshift queries.
+const inflightGetRequests = new Map()
 
-  let data = null
-  const text = await res.text()
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = { detail: text }
+async function request(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase()
+  const url = `${API_BASE}${path}`
+
+  if (method === 'GET' && !options.signal) {
+    const existing = inflightGetRequests.get(url)
+    if (existing) {
+      return existing
     }
   }
 
-  if (!res.ok) {
-    const message = data?.detail || data?.message || `Request failed (${res.status})`
-    const err = new Error(message)
-    err.status = res.status
-    err.service = data?.service
-    err.code = data?.code
-    throw err
+  const exec = (async () => {
+    const res = await fetch(url, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+      ...options,
+    })
+
+    let data = null
+    const text = await res.text()
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = { detail: text }
+      }
+    }
+
+    if (!res.ok) {
+      const message = data?.detail || data?.message || `Request failed (${res.status})`
+      const err = new Error(message)
+      err.status = res.status
+      err.service = data?.service
+      err.code = data?.code
+      throw err
+    }
+    return data
+  })()
+
+  if (method === 'GET' && !options.signal) {
+    inflightGetRequests.set(url, exec)
+    exec.finally(() => {
+      inflightGetRequests.delete(url)
+    })
   }
-  return data
+
+  return exec
+}
+
+export function readSessionCache(key, maxAgeMs = 5 * 60 * 1000) {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || !parsed.ts) return null
+    if (Date.now() - parsed.ts > maxAgeMs) return null
+    return parsed.data ?? null
+  } catch {
+    return null
+  }
+}
+
+export function writeSessionCache(key, data) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }))
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
 }
 
 function qs(params) {

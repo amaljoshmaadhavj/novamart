@@ -2,13 +2,13 @@ import React from 'react'
 import { Cloud, Menu, RefreshCw, Search, X } from 'lucide-react'
 
 const PAGE_TITLES = {
-  pos: { title: 'Point of Sale', sub: 'Real-time GST billing & Firehose ingestion' },
-  stream: { title: 'Stream Dashboard', sub: 'Live POS metrics from novamart.pos_bills' },
-  live_bills: { title: 'Live Bills', sub: 'Recent real-time bills streamed via Firehose' },
-  batch: { title: 'Batch Dashboard', sub: 'Warehouse analytics from Gold ETL tables' },
+  pos: { title: 'Point of Sale', sub: 'GST billing & instant order sync' },
+  stream: { title: 'Live Overview', sub: 'Real-time sales, GST, and payment activity' },
+  live_bills: { title: 'Recent Transactions', sub: 'Latest completed POS orders' },
+  batch: { title: 'Sales Analytics', sub: 'Historical revenue, category performance, and stock insights' },
   inventory: { title: 'Inventory', sub: 'Store stock health & reorder tracking' },
-  sales_history: { title: 'Sales History', sub: 'Searchable batch & live sales ledger' },
-  pipeline: { title: 'Pipeline Control', sub: 'AWS Step Functions batch orchestration' },
+  sales_history: { title: 'Order History', sub: 'Searchable historical & live order ledger' },
+  pipeline: { title: 'Data Sync', sub: 'Manage scheduled warehouse sync and ETL jobs' },
 }
 
 export default function TopBar({
@@ -55,7 +55,7 @@ export default function TopBar({
             type="text"
             value={globalSearch}
             onChange={(e) => onGlobalSearchChange(e.target.value)}
-            placeholder="Search products, bills, SKU, or category..."
+            placeholder="Search products, orders, SKU, or category..."
             className="w-full h-9 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-8 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15 transition-all"
           />
           {globalSearch && (
@@ -87,8 +87,8 @@ export default function TopBar({
             }`}
           />
           <Cloud className="h-3.5 w-3.5 text-[#6B7280]" />
-          <span className="font-mono text-[11px] tracking-tight">
-            {region} • {workgroup}
+          <span className="text-[11px] font-medium tracking-tight">
+            {backendOnline ? 'Cloud Sync Online' : 'Backend Offline'}
           </span>
         </div>
 
@@ -97,7 +97,7 @@ export default function TopBar({
           onClick={onRefresh}
           disabled={isRefreshing}
           className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 text-[12px] font-semibold text-[#111827] hover:bg-[#F5F6F8] hover:border-[#D1D5DB] disabled:opacity-60 transition-all shadow-sm"
-          title="Manually refresh data from AWS"
+          title="Manually refresh store data"
         >
           <RefreshCw
             className={`h-3.5 w-3.5 text-[#F97316] ${isRefreshing ? 'animate-spin' : ''}`}

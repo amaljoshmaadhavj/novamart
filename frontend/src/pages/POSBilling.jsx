@@ -20,9 +20,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { api, formatDateTime, formatINR } from '../api'
+import { api, formatDateTime, formatINR, readSessionCache, writeSessionCache } from '../api'
 
 const DRAFT_STORAGE_KEY = 'novamart_pos_draft_v1'
+const PRODUCTS_SESSION_KEY = 'novamart_pos_products_cache_v1'
+const META_SESSION_KEY = 'novamart_pos_meta_cache_v1'
+const SESSION_CACHE_TTL_MS = 5 * 60 * 1000
 
 const PAYMENT_OPTIONS = [
   { id: 'UPI', label: 'UPI', icon: Smartphone },
@@ -254,6 +257,31 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
   const loadCatalogAndMeta = useCallback(
     async (forceRefresh = false) => {
+      // Serve immediately from sessionStorage on cold mount / tab switches (bypassed on explicit Refresh).
+      if (!forceRefresh) {
+        const cachedProducts = readSessionCache(PRODUCTS_SESSION_KEY, SESSION_CACHE_TTL_MS)
+        const cachedMeta = readSessionCache(META_SESSION_KEY, SESSION_CACHE_TTL_MS)
+        if (cachedProducts && cachedMeta) {
+          setProducts(cachedProducts.products || [])
+          setCategories(cachedProducts.categories || [])
+          setBrands(cachedProducts.brands || [])
+          setCacheInfo({
+            cached: true,
+            table: cachedProducts.table_used,
+            ttl: cachedProducts.cache_ttl_seconds || 300,
+          })
+          const loadedStores = cachedMeta.stores || []
+          const loadedCustomers = cachedMeta.customers || []
+          setStores(loadedStores)
+          setCustomers(loadedCustomers)
+          setStoreKey((prev) => prev || String(loadedStores[0]?.store_key ?? 1))
+          setCustomerKey((prev) => prev || String(loadedCustomers[0]?.customer_key ?? 0))
+          setLoading(false)
+          setError('')
+          return
+        }
+      }
+
       setLoading(true)
       setError('')
       onRefreshingChange?.(true)
@@ -268,8 +296,10 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         setCacheInfo({
           cached: prodRes.cached,
           table: prodRes.table_used,
-          ttl: prodRes.cache_ttl_seconds || 60,
+          ttl: prodRes.cache_ttl_seconds || 300,
         })
+        writeSessionCache(PRODUCTS_SESSION_KEY, prodRes)
+        writeSessionCache(META_SESSION_KEY, metaRes)
 
         const loadedStores = metaRes.stores || []
         const loadedCustomers = metaRes.customers || []
@@ -278,7 +308,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         setStoreKey((prev) => prev || String(loadedStores[0]?.store_key ?? 1))
         setCustomerKey((prev) => prev || String(loadedCustomers[0]?.customer_key ?? 0))
       } catch (err) {
-        setError(err.message || 'Failed to load catalog from Redshift Data API.')
+        setError(err.message || 'Failed to load product catalog.')
       } finally {
         setLoading(false)
         onRefreshingChange?.(false)
@@ -490,7 +520,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
   }
 
   return (
-    <div className="flex flex-col xl:flex-row gap-4 h-full min-h-0">
+    <div className="flex flex-col xl:flex-row gap-4 min-h-0 pb-20 xl:pb-16">
       {/* Left / Center Product Catalog Panel */}
       <div className="flex-1 min-w-0 flex flex-col gap-3">
         {/* Filter Toolbar Card */}
@@ -576,19 +606,17 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               <strong className="text-[#111827] tabular-nums">{products.length}</strong> products
             </span>
             <div className="flex items-center gap-2">
-              {cacheInfo.table && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#F9FAFB] border border-[#E5E7EB] px-2 py-0.5 font-mono text-[10px] text-[#374151]">
-                  {cacheInfo.table}
-                </span>
-              )}
               <span
                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
                   cacheInfo.cached
                     ? 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
                     : 'bg-[#FFF7ED] text-[#F97316] border-[#FED7AA]'
                 }`}
+                title={cacheInfo.table ? `Catalog source: ${cacheInfo.table}` : 'Product catalog status'}
               >
-                {cacheInfo.cached ? `Cached (${cacheInfo.ttl}s TTL)` : 'Fresh from Redshift'}
+                {cacheInfo.cached
+                  ? `Cached (${Math.round((cacheInfo.ttl || 300) / 60)}m TTL)`
+                  : 'Just synced'}
               </span>
             </div>
           </div>
@@ -720,8 +748,8 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
       </div>
 
-      {/* Right Active Order Panel */}
-      <aside className="w-full xl:w-[390px] shrink-0 flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-card xl:sticky xl:top-0 xl:max-h-[calc(100vh-104px)] overflow-hidden">
+      {/* Right Active Order Panel (sized to clear bottom-right floating AI chat button) */}
+      <aside className="w-full xl:w-[390px] shrink-0 flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-card xl:sticky xl:top-0 xl:max-h-[calc(100vh-168px)] mb-16 xl:mb-0 overflow-hidden">
         {/* Order Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB] shrink-0">
           <div className="flex items-center gap-2.5">

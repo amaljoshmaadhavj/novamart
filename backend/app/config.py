@@ -28,8 +28,9 @@ class Settings(BaseModel):
     openrouter_api_key_2: str = ""
     openrouter_model: str = "openrouter/free"
     frontend_origin: str = "http://127.0.0.1:5173"
-    product_cache_ttl_seconds: int = 60
-    schema_cache_ttl_seconds: int = 300
+    product_cache_ttl_seconds: int = 300
+    meta_cache_ttl_seconds: int = 300
+    schema_cache_ttl_seconds: int = 600
 
 
 def _is_placeholder_key(value: str) -> bool:

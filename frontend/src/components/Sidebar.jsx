@@ -12,30 +12,30 @@ import {
 
 const NAV_SECTIONS = [
   {
-    title: 'Core',
+    title: 'Sales & Checkout',
     items: [
-      { id: 'pos', label: 'Point of Sale (POS)', icon: ShoppingCart },
+      { id: 'pos', label: 'Point of Sale', icon: ShoppingCart },
     ],
   },
   {
-    title: 'Real-Time Stream Analytics',
+    title: 'Live Operations',
     items: [
-      { id: 'stream', label: 'Stream Dashboard', icon: Activity, badge: 'LIVE' },
-      { id: 'live_bills', label: 'Live Bills', icon: ReceiptText },
+      { id: 'stream', label: 'Live Overview', icon: Activity, badge: 'LIVE' },
+      { id: 'live_bills', label: 'Recent Transactions', icon: ReceiptText },
     ],
   },
   {
-    title: 'Batch Warehouse Analytics',
+    title: 'Analytics & Catalog',
     items: [
-      { id: 'batch', label: 'Batch Dashboard', icon: BarChart3 },
+      { id: 'batch', label: 'Sales Analytics', icon: BarChart3 },
       { id: 'inventory', label: 'Inventory', icon: Boxes },
-      { id: 'sales_history', label: 'Sales History', icon: Clock },
+      { id: 'sales_history', label: 'Order History', icon: Clock },
     ],
   },
   {
-    title: 'Orchestration',
+    title: 'System & Data',
     items: [
-      { id: 'pipeline', label: 'Pipeline Control', icon: Workflow },
+      { id: 'pipeline', label: 'Data Sync', icon: Workflow },
     ],
   },
 ]
@@ -155,11 +155,14 @@ export default function Sidebar({ activePage, onSelectPage, mobileOpen, onCloseM
       {/* Footer note */}
       <div className="border-t border-[#E5E7EB] px-4 py-3 shrink-0">
         <div className="flex items-center justify-between text-[11px] text-[#6B7280]">
-          <span>Local Console</span>
-          <span className="font-medium text-[#111827]">No Auto-Poll</span>
+          <span>NovaMart Console</span>
+          <span className="inline-flex items-center gap-1 font-medium text-[#16A34A]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
+            Ready
+          </span>
         </div>
         <p className="mt-0.5 text-[10px] text-[#9CA3AF]">
-          RPU-safe mode: queries run on user action only.
+          Manual refresh enabled • No auto-polling
         </p>
       </div>
     </aside>

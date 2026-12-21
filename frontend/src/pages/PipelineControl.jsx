@@ -192,11 +192,10 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
           </div>
           <div>
             <h2 className="text-[15px] font-bold text-[#111827] leading-tight">
-              AWS Step Functions Batch Pipeline
+              Data Sync &amp; Scheduled Jobs
             </h2>
-            <p className="mt-0.5 font-mono text-[11px] text-[#6B7280] break-all">
-              {data?.state_machine_arn ||
-                'arn:aws:states:ap-south-1:715472012850:stateMachine:novamart-batch-pipeline'}
+            <p className="mt-0.5 text-[11px] text-[#6B7280]">
+              Manage scheduled warehouse sync and ETL jobs
             </p>
           </div>
         </div>
@@ -223,7 +222,7 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
             ) : (
               <Play className="h-4 w-4 fill-white" />
             )}
-            {starting ? 'Starting...' : 'Start Batch Pipeline'}
+            {starting ? 'Starting...' : 'Run Sync Now'}
           </button>
         </div>
       </div>
@@ -246,11 +245,11 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
       <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-card space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-[14px] font-bold text-[#111827]">Pipeline Execution Flow</h3>
+            <h3 className="text-[14px] font-bold text-[#111827]">Sync Progress Tracker</h3>
             <p className="text-[11px] text-[#6B7280]">
               {selectedExec
-                ? `Inspecting execution: ${selectedExec.name}`
-                : 'No executions found yet. Click Start Batch Pipeline to launch a manual run.'}
+                ? `Inspecting run: ${selectedExec.name}`
+                : 'No sync runs found yet. Click Run Sync Now to start a manual refresh.'}
             </p>
           </div>
           {selectedExec && <StatusPill status={selectedExec.status} />}

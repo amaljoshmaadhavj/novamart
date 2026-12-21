@@ -17,12 +17,18 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pos", tags=["pos"])
 
-# 60-second in-memory product catalog cache to minimize Redshift RPU usage.
+# 5-minute in-memory caches to minimize Redshift RPU usage and speed up POS load.
 _cache_lock = threading.Lock()
+_product_fetch_lock = threading.Lock()
+_meta_fetch_lock = threading.Lock()
 _product_cache: dict[str, Any] = {
     "items": None,
     "table_used": None,
     "column_map": None,
+    "fetched_at": 0.0,
+}
+_meta_cache: dict[str, Any] = {
+    "data": None,
     "fetched_at": 0.0,
 }
 
@@ -97,58 +103,69 @@ def _load_products(force_refresh: bool = False) -> tuple[list[dict[str, Any]], b
         ):
             return _product_cache["items"], True, _product_cache["table_used"] or "gold_dim_product"
 
-    table_name = aws_client.find_existing_table(
-        ["gold_dim_product", "dim_product", "dim_products"],
-        force_refresh=force_refresh,
-    )
-    if not table_name:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Product dimension table (gold_dim_product) not found in schema '{settings.redshift_schema}'.",
+    # Coalesce concurrent cold product requests into a single Redshift query.
+    with _product_fetch_lock:
+        now = time.monotonic()
+        with _cache_lock:
+            if (
+                not force_refresh
+                and _product_cache["items"] is not None
+                and (now - _product_cache["fetched_at"]) < settings.product_cache_ttl_seconds
+            ):
+                return _product_cache["items"], True, _product_cache["table_used"] or "gold_dim_product"
+
+        table_name = aws_client.find_existing_table(
+            ["gold_dim_product", "dim_product", "dim_products"],
+            force_refresh=force_refresh,
         )
+        if not table_name:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Product dimension table (gold_dim_product) not found in schema '{settings.redshift_schema}'.",
+            )
 
-    cols = aws_client.get_table_columns(table_name)
-    cmap = {
-        "product_key": _pick_col(cols, ["product_key", "product_id", "id", "sku"]),
-        "sku": _pick_col(cols, ["sku", "product_code", "item_code", "product_key"]),
-        "product_name": _pick_col(
-            cols, ["product_name", "item_name", "name", "title", "description", "sku_name"]
-        ),
-        "category": _pick_col(
-            cols, ["category", "category_name", "product_category", "dept", "department"]
-        ),
-        "subcategory": _pick_col(
-            cols, ["subcategory", "sub_category", "subcategory_name", "sub_category_name"]
-        ),
-        "brand": _pick_col(cols, ["brand", "brand_name", "manufacturer"]),
-        "pack_size": _pick_col(cols, ["pack_size", "size", "unit_size", "weight", "uom"]),
-        "gst_rate_pct": _pick_col(cols, ["gst_rate_pct", "gst_pct", "gst_rate", "tax_rate", "tax_pct"]),
-        "mrp": _pick_col(cols, ["mrp", "max_retail_price", "retail_price", "price"]),
-        "list_price": _pick_col(cols, ["list_price", "selling_price", "unit_price", "mrp", "price"]),
-    }
+        cols = aws_client.get_table_columns(table_name)
+        cmap = {
+            "product_key": _pick_col(cols, ["product_key", "product_id", "id", "sku"]),
+            "sku": _pick_col(cols, ["sku_code", "sku", "product_code", "item_code", "product_key"]),
+            "product_name": _pick_col(
+                cols, ["product_name", "item_name", "name", "title", "description", "sku_name"]
+            ),
+            "category": _pick_col(
+                cols, ["category", "category_name", "product_category", "dept", "department"]
+            ),
+            "subcategory": _pick_col(
+                cols, ["subcategory", "sub_category", "subcategory_name", "sub_category_name"]
+            ),
+            "brand": _pick_col(cols, ["brand", "brand_name", "manufacturer"]),
+            "pack_size": _pick_col(cols, ["pack_size", "size", "unit_size", "weight", "uom"]),
+            "gst_rate_pct": _pick_col(cols, ["gst_rate_pct", "gst_pct", "gst_rate", "tax_rate", "tax_pct"]),
+            "mrp": _pick_col(cols, ["mrp", "max_retail_price", "retail_price", "price"]),
+            "list_price": _pick_col(cols, ["list_price", "selling_price", "unit_price", "mrp", "price"]),
+        }
 
-    selected_cols = [c for c in dict.fromkeys(cmap.values()) if c]
-    if not selected_cols:
-        select_expr = "*"
-    else:
-        select_expr = ", ".join(quote_ident(c) for c in selected_cols)
+        selected_cols = [c for c in dict.fromkeys(cmap.values()) if c]
+        if not selected_cols:
+            select_expr = "*"
+        else:
+            select_expr = ", ".join(quote_ident(c) for c in selected_cols)
 
-    schema_q = quote_ident(settings.redshift_schema)
-    table_q = quote_ident(table_name)
-    order_col = cmap["product_name"] or cmap["product_key"]
-    order_clause = f" ORDER BY {quote_ident(order_col)}" if order_col else ""
+        schema_q = quote_ident(settings.redshift_schema)
+        table_q = quote_ident(table_name)
+        order_col = cmap["product_name"] or cmap["product_key"]
+        order_clause = f" ORDER BY {quote_ident(order_col)}" if order_col else ""
 
-    sql = f"SELECT {select_expr} FROM {schema_q}.{table_q}{order_clause} LIMIT 500"
-    res = aws_client.execute_query(sql)
-    items = [_normalize_product_row(row, cmap) for row in res["rows"]]
+        sql = f"SELECT {select_expr} FROM {schema_q}.{table_q}{order_clause} LIMIT 500"
+        res = aws_client.execute_query(sql)
+        items = [_normalize_product_row(row, cmap) for row in res["rows"]]
 
-    with _cache_lock:
-        _product_cache["items"] = items
-        _product_cache["table_used"] = table_name
-        _product_cache["column_map"] = cmap
-        _product_cache["fetched_at"] = time.monotonic()
+        with _cache_lock:
+            _product_cache["items"] = items
+            _product_cache["table_used"] = table_name
+            _product_cache["column_map"] = cmap
+            _product_cache["fetched_at"] = time.monotonic()
 
-    return items, False, table_name
+        return items, False, table_name
 
 
 @router.get("/products")
@@ -158,7 +175,7 @@ def get_products(
     brand: str | None = Query(default=None),
     refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
-    """Return product catalog with 60-second in-memory caching to reduce RPU consumption."""
+    """Return product catalog with 5-minute in-memory caching to reduce RPU consumption."""
     settings = get_settings()
     items, from_cache, table_used = _load_products(force_refresh=refresh)
 
@@ -200,23 +217,52 @@ def get_products(
 
 @router.get("/meta")
 def get_pos_meta(refresh: bool = Query(default=False)) -> dict[str, Any]:
-    """Return available stores, customers, and payment modes for the POS billing console."""
+    """Return available stores, customers, and payment modes with 5-minute caching."""
     settings = get_settings()
-    schema_q = quote_ident(settings.redshift_schema)
+    now = time.monotonic()
+    with _cache_lock:
+        if (
+            not refresh
+            and _meta_cache["data"] is not None
+            and (now - _meta_cache["fetched_at"]) < settings.meta_cache_ttl_seconds
+        ):
+            return {**_meta_cache["data"], "cached": True}
 
-    stores: list[dict[str, Any]] = []
-    customers: list[dict[str, Any]] = []
+    with _meta_fetch_lock:
+        now = time.monotonic()
+        with _cache_lock:
+            if (
+                not refresh
+                and _meta_cache["data"] is not None
+                and (now - _meta_cache["fetched_at"]) < settings.meta_cache_ttl_seconds
+            ):
+                return {**_meta_cache["data"], "cached": True}
 
-    store_table = aws_client.find_existing_table(
-        ["gold_dim_store", "dim_store", "dim_stores", "gold_dim_stores"],
-        force_refresh=refresh,
-    )
-    if store_table:
-        cols = aws_client.get_table_columns(store_table)
-        s_key = _pick_col(cols, ["store_key", "store_id", "id"])
-        s_name = _pick_col(cols, ["store_name", "name", "branch_name", "city"])
-        s_city = _pick_col(cols, ["city", "location", "state"])
-        if s_key:
+        schema_q = quote_ident(settings.redshift_schema)
+        stores: list[dict[str, Any]] = []
+        customers: list[dict[str, Any]] = []
+
+        # Avoid double force-refreshing schema if /products is running concurrently
+        store_table = aws_client.find_existing_table(
+            ["gold_dim_store", "dim_store", "dim_stores", "gold_dim_stores"],
+            force_refresh=False,
+        )
+        cust_table = aws_client.find_existing_table(
+            ["dim_customers", "gold_dim_customer", "dim_customer", "gold_dim_customers"],
+            force_refresh=False,
+        )
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        def fetch_stores() -> list[dict[str, Any]]:
+            if not store_table:
+                return []
+            cols = aws_client.get_table_columns(store_table)
+            s_key = _pick_col(cols, ["store_key", "store_id", "id"])
+            s_name = _pick_col(cols, ["store_name", "name", "branch_name", "city"])
+            s_city = _pick_col(cols, ["city", "location", "state"])
+            if not s_key:
+                return []
             sel = [quote_ident(s_key)]
             if s_name:
                 sel.append(quote_ident(s_name))
@@ -226,30 +272,25 @@ def get_pos_meta(refresh: bool = Query(default=False)) -> dict[str, Any]:
                 res = aws_client.execute_query(
                     f"SELECT {', '.join(sel)} FROM {schema_q}.{quote_ident(store_table)} ORDER BY {quote_ident(s_key)} LIMIT 50"
                 )
+                out = []
                 for row in res["rows"]:
                     sk = row.get(s_key)
                     sn = str(row.get(s_name) if s_name and row.get(s_name) else f"Store #{sk}")
                     sc = str(row.get(s_city) if s_city and row.get(s_city) else "")
-                    stores.append({"store_key": sk, "label": f"{sn} ({sc})" if sc and sc not in sn else sn})
+                    out.append({"store_key": sk, "label": f"{sn} ({sc})" if sc and sc not in sn else sn})
+                return out
             except Exception as exc:
                 logger.warning("Could not query stores table %s: %s", store_table, exc)
+                return []
 
-    if not stores:
-        stores = [
-            {"store_key": 1, "label": "NM-001 • Bengaluru Indiranagar"},
-            {"store_key": 2, "label": "NM-002 • Mumbai Bandra West"},
-            {"store_key": 3, "label": "NM-003 • Hyderabad Jubilee Hills"},
-        ]
-
-    cust_table = aws_client.find_existing_table(
-        ["dim_customers", "gold_dim_customer", "dim_customer", "gold_dim_customers"],
-        force_refresh=False,
-    )
-    if cust_table:
-        cols = aws_client.get_table_columns(cust_table)
-        c_key = _pick_col(cols, ["customer_key", "customer_id", "id"])
-        c_name = _pick_col(cols, ["customer_name", "full_name", "name"])
-        if c_key:
+        def fetch_customers() -> list[dict[str, Any]]:
+            if not cust_table:
+                return []
+            cols = aws_client.get_table_columns(cust_table)
+            c_key = _pick_col(cols, ["customer_key", "customer_id", "id"])
+            c_name = _pick_col(cols, ["customer_name", "full_name", "name"])
+            if not c_key:
+                return []
             sel = [quote_ident(c_key)]
             if c_name:
                 sel.append(quote_ident(c_name))
@@ -257,26 +298,48 @@ def get_pos_meta(refresh: bool = Query(default=False)) -> dict[str, Any]:
                 res = aws_client.execute_query(
                     f"SELECT {', '.join(sel)} FROM {schema_q}.{quote_ident(cust_table)} ORDER BY {quote_ident(c_key)} LIMIT 50"
                 )
+                out = []
                 for row in res["rows"]:
                     ck = row.get(c_key)
                     cn = str(row.get(c_name) if c_name and row.get(c_name) else f"Customer #{ck}")
-                    customers.append({"customer_key": ck, "label": cn})
+                    out.append({"customer_key": ck, "label": cn})
+                return out
             except Exception as exc:
                 logger.warning("Could not query customers table %s: %s", cust_table, exc)
+                return []
 
-    if not customers:
-        customers = [
-            {"customer_key": 0, "label": "Walk-in Customer"},
-            {"customer_key": 1001, "label": "Aarav Sharma (Loyalty)"},
-            {"customer_key": 1002, "label": "Priya Nair (Loyalty)"},
-            {"customer_key": 1003, "label": "Rohan Verma (Member)"},
-        ]
+        # Query stores and customers concurrently on Redshift Data API
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_stores = pool.submit(fetch_stores)
+            f_customers = pool.submit(fetch_customers)
+            stores = f_stores.result()
+            customers = f_customers.result()
 
-    return {
-        "stores": stores,
-        "customers": customers,
-        "payment_modes": ["UPI", "CARD", "CASH"],
-    }
+        if not stores:
+            stores = [
+                {"store_key": 1, "label": "NM-001 • Bengaluru Indiranagar"},
+                {"store_key": 2, "label": "NM-002 • Mumbai Bandra West"},
+                {"store_key": 3, "label": "NM-003 • Hyderabad Jubilee Hills"},
+            ]
+
+        if not customers:
+            customers = [
+                {"customer_key": 0, "label": "Walk-in Customer"},
+                {"customer_key": 1001, "label": "Aarav Sharma (Loyalty)"},
+                {"customer_key": 1002, "label": "Priya Nair (Loyalty)"},
+                {"customer_key": 1003, "label": "Rohan Verma (Member)"},
+            ]
+
+        data = {
+            "stores": stores,
+            "customers": customers,
+            "payment_modes": ["UPI", "CARD", "CASH"],
+        }
+        with _cache_lock:
+            _meta_cache["data"] = data
+            _meta_cache["fetched_at"] = time.monotonic()
+
+        return {**data, "cached": False}
 
 
 class BillItemInput(BaseModel):

@@ -86,7 +86,7 @@ export default function SalesHistory({ globalSearch = '', refreshTick, onRefresh
                     : 'text-[#6B7280] hover:text-[#111827]'
                 }`}
               >
-                Batch Warehouse
+                Historical Orders
               </button>
               <button
                 type="button"
@@ -97,7 +97,7 @@ export default function SalesHistory({ globalSearch = '', refreshTick, onRefresh
                     : 'text-[#6B7280] hover:text-[#111827]'
                 }`}
               >
-                Live Stream
+                Live Orders
               </button>
             </div>
 
