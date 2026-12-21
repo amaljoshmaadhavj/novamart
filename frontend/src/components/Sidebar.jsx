@@ -48,25 +48,14 @@ const NAV_SECTIONS = [
   },
 ]
 
-function NovaMartHexLogo() {
+function NovaMartLogo() {
   return (
-    <div className="relative flex h-10 w-10 items-center justify-center shrink-0">
-      <svg viewBox="0 0 40 40" className="h-10 w-10" aria-hidden="true">
-        <path
-          d="M20 2L35.588 11V29L20 38L4.412 29V11L20 2Z"
-          fill="#F97316"
-        />
-        <path
-          d="M20 6L32.124 13V27L20 34L7.876 27V13L20 6Z"
-          fill="none"
-          stroke="rgba(255,255,255,0.32)"
-          strokeWidth="1.2"
-        />
-        <path
-          d="M13.5 26V14H16.6L23.4 22.3V14H26.5V26H23.4L16.6 17.7V26H13.5Z"
-          fill="#FFFFFF"
-        />
-      </svg>
+    <div className="relative flex h-11 w-11 items-center justify-center shrink-0 overflow-hidden rounded-lg bg-white">
+      <img
+        src="/logo.png"
+        alt="NovaMart"
+        className="h-full w-full object-contain scale-110"
+      />
     </div>
   )
 }
@@ -92,7 +81,7 @@ export default function Sidebar({ activePage, onSelectPage, mobileOpen, onCloseM
       {/* Brand header */}
       <div className="flex items-center justify-between px-5 h-16 border-b border-[#E5E7EB] shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <NovaMartHexLogo />
+          <NovaMartLogo />
           <div className="min-w-0">
             <h1 className="text-[16px] font-bold tracking-tight text-[#111827] leading-tight truncate">
               NovaMart

@@ -15,23 +15,17 @@ import {
 } from 'lucide-react'
 import { DEMO_ACCOUNTS, ROLES, useAuth } from '../context/AuthContext'
 
-function NovaMartHexLogo({ size = 'md' }) {
+function NovaMartLogo({ size = 'md' }) {
   const dim = size === 'lg' ? 'h-12 w-12' : 'h-10 w-10'
   return (
-    <div className={`relative flex ${dim} items-center justify-center shrink-0`}>
-      <svg viewBox="0 0 40 40" className={dim} aria-hidden="true">
-        <path d="M20 2L35.588 11V29L20 38L4.412 29V11L20 2Z" fill="#F97316" />
-        <path
-          d="M20 6L32.124 13V27L20 34L7.876 27V13L20 6Z"
-          fill="none"
-          stroke="rgba(255,255,255,0.34)"
-          strokeWidth="1.2"
-        />
-        <path
-          d="M13.5 26V14H16.6L23.4 22.3V14H26.5V26H23.4L16.6 17.7V26H13.5Z"
-          fill="#FFFFFF"
-        />
-      </svg>
+    <div
+      className={`relative flex ${dim} items-center justify-center shrink-0 overflow-hidden rounded-xl bg-white p-0.5 shadow-sm`}
+    >
+      <img
+        src="/logo.png"
+        alt="NovaMart"
+        className="h-full w-full object-contain scale-110"
+      />
     </div>
   )
 }
@@ -119,7 +113,7 @@ export default function AuthPage() {
 
           <div className="relative z-10">
             <div className="flex items-center gap-3">
-              <NovaMartHexLogo size="lg" />
+              <NovaMartLogo size="lg" />
               <div>
                 <h1 className="text-[20px] font-extrabold tracking-tight leading-tight">
                   NovaMart

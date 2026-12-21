@@ -86,9 +86,11 @@ function ReceiptModal({ receipt, autoPrint, onClose }) {
         {/* Printable Tax Invoice */}
         <div id="printable-receipt" className="p-5 text-[#111827]">
           <div className="text-center pb-3 border-b border-dashed border-[#D1D5DB]">
-            <div className="inline-flex items-center justify-center h-9 w-9 rounded-xl bg-[#F97316] text-white font-extrabold text-sm mb-1.5">
-              NM
-            </div>
+            <img
+              src="/logo.png"
+              alt="NovaMart"
+              className="mx-auto mb-1.5 h-12 w-12 object-contain"
+            />
             <h3 className="text-base font-extrabold tracking-tight">NovaMart Retail Pvt. Ltd.</h3>
             <p className="text-[11px] text-[#6B7280]">{bill.store_label}</p>
             <p className="text-[10px] text-[#9CA3AF] mt-0.5">GST Tax Invoice • Real-Time POS</p>
