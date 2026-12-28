@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   Boxes,
@@ -38,39 +38,62 @@ function StockStatusPill({ status }) {
 }
 
 export default function Inventory({ globalSearch = '', refreshTick, onRefreshingChange }) {
-  const [data, setData] = useState(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [page, setPage] = useState(1)
   const pageSize = 25
 
-  const [loading, setLoading] = useState(true)
+  const effectiveSearch = search || globalSearch || ''
+  const initialData = api.peekInventory({
+    search: effectiveSearch || undefined,
+    status: statusFilter !== 'ALL' ? statusFilter : undefined,
+    page: 1,
+    page_size: pageSize,
+  })
+
+  const [data, setData] = useState(initialData)
+  const [loading, setLoading] = useState(() => !initialData)
   const [error, setError] = useState('')
 
-  const effectiveSearch = search || globalSearch || ''
-
-  const loadInventory = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    onRefreshingChange?.(true)
-    try {
-      const res = await api.getInventory({
+  const loadInventory = useCallback(
+    async (forceRefresh = false) => {
+      const params = {
         search: effectiveSearch || undefined,
         status: statusFilter !== 'ALL' ? statusFilter : undefined,
         page,
         page_size: pageSize,
-      })
-      setData(res)
-    } catch (err) {
-      setError(err.message || 'Failed to load inventory table.')
-    } finally {
-      setLoading(false)
-      onRefreshingChange?.(false)
-    }
-  }, [effectiveSearch, statusFilter, page, onRefreshingChange])
+      }
+      const cached = api.peekInventory(params)
+      if (!forceRefresh && cached) {
+        setData(cached)
+        setLoading(false)
+        setError('')
+        return
+      }
+      if (!cached) setLoading(true)
+      setError('')
+      onRefreshingChange?.(true)
+      try {
+        const res = await api.getInventory({
+          ...params,
+          ...(forceRefresh ? { refresh: 'true' } : {}),
+        })
+        setData(res)
+      } catch (err) {
+        setError(err.message || 'Failed to load inventory table.')
+      } finally {
+        setLoading(false)
+        onRefreshingChange?.(false)
+      }
+    },
+    [effectiveSearch, statusFilter, page, onRefreshingChange],
+  )
 
+  const lastRefreshTickRef = useRef(refreshTick)
   useEffect(() => {
-    loadInventory()
+    const isManualRefresh = refreshTick !== lastRefreshTickRef.current
+    lastRefreshTickRef.current = refreshTick
+    loadInventory(isManualRefresh)
   }, [loadInventory, refreshTick])
 
   useEffect(() => {
@@ -162,7 +185,7 @@ export default function Inventory({ globalSearch = '', refreshTick, onRefreshing
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={loadInventory}
+              onClick={() => loadInventory(true)}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[12px] font-semibold text-[#111827] hover:bg-[#F5F6F8] disabled:opacity-50"
             >

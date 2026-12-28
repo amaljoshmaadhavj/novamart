@@ -154,7 +154,7 @@ class NovaMartAWSClient:
         except Exception as exc:
             raise self._wrap_aws_error(exc, "redshift-data") from exc
 
-        poll_interval = 0.25
+        poll_interval = 0.2
         deadline = time.monotonic() + timeout_seconds
         status_info: dict[str, Any] = {}
 
@@ -176,7 +176,7 @@ class NovaMartAWSClient:
                     status_code=400,
                 )
             time.sleep(poll_interval)
-            poll_interval = min(poll_interval * 1.15, 0.5)
+            poll_interval = min(poll_interval * 1.15, 0.35)
         else:
             try:
                 client.cancel_statement(Id=statement_id)

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import Sidebar from './components/Sidebar'
@@ -6,33 +6,11 @@ import TopBar from './components/TopBar'
 import FloatingAIChat from './components/FloatingAIChat'
 import AuthPage from './pages/AuthPage'
 import POSBilling from './pages/POSBilling'
-
-// Lazy-load secondary & Recharts-heavy pages so the initial POS checkout renders immediately.
-const StreamDashboard = lazy(() => import('./pages/StreamDashboard'))
-const BatchDashboard = lazy(() => import('./pages/BatchDashboard'))
-const Inventory = lazy(() => import('./pages/Inventory'))
-const SalesHistory = lazy(() => import('./pages/SalesHistory'))
-const PipelineControl = lazy(() => import('./pages/PipelineControl'))
-
-function PageFallbackSkeleton() {
-  return (
-    <div className="space-y-4 animate-pulse">
-      <div className="h-16 rounded-2xl border border-[#E5E7EB] bg-white" />
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="h-24 rounded-2xl border border-[#E5E7EB] bg-white p-4">
-            <div className="h-3 w-24 rounded bg-[#F3F4F6]" />
-            <div className="mt-3 h-6 w-32 rounded bg-[#F3F4F6]" />
-          </div>
-        ))}
-      </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <div className="xl:col-span-2 h-72 rounded-2xl border border-[#E5E7EB] bg-white" />
-        <div className="h-72 rounded-2xl border border-[#E5E7EB] bg-white" />
-      </div>
-    </div>
-  )
-}
+import StreamDashboard from './pages/StreamDashboard'
+import BatchDashboard from './pages/BatchDashboard'
+import Inventory from './pages/Inventory'
+import SalesHistory from './pages/SalesHistory'
+import PipelineControl from './pages/PipelineControl'
 
 function AuthenticatedConsole() {
   const { user, canAccessPage, canUseAIChat } = useAuth()
@@ -42,6 +20,7 @@ function AuthenticatedConsole() {
   const [refreshTick, setRefreshTick] = useState(0)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [health, setHealth] = useState(null)
+  const prefetchedRef = useRef(false)
 
   // Guard restricted routes: always bounce unauthorized page selections back to Point of Sale.
   useEffect(() => {
@@ -63,6 +42,19 @@ function AuthenticatedConsole() {
   useEffect(() => {
     fetchHealth()
   }, [fetchHealth])
+
+  // Single quiet prefetch for POS catalog & meta after login if not yet in sessionStorage.
+  // Deduplicated via api.js so POSBilling never triggers a duplicate Redshift query.
+  useEffect(() => {
+    if (prefetchedRef.current) return
+    prefetchedRef.current = true
+    if (!api.peekProducts()) {
+      api.getProducts().catch(() => {})
+    }
+    if (!api.peekPosMeta()) {
+      api.getPosMeta().catch(() => {})
+    }
+  }, [])
 
   const handleManualRefresh = useCallback(() => {
     setRefreshTick((t) => t + 1)
@@ -96,7 +88,9 @@ function AuthenticatedConsole() {
             globalSearch={globalSearch}
             refreshTick={refreshTick}
             onRefreshingChange={setIsRefreshing}
-            onNavigateBills={canAccessPage('live_bills') ? () => handlePageSelect('live_bills') : undefined}
+            onNavigateBills={
+              canAccessPage('live_bills') ? () => handlePageSelect('live_bills') : undefined
+            }
           />
         )
       case 'live_bills':
@@ -106,7 +100,9 @@ function AuthenticatedConsole() {
             globalSearch={globalSearch}
             refreshTick={refreshTick}
             onRefreshingChange={setIsRefreshing}
-            onNavigateOverview={canAccessPage('stream') ? () => handlePageSelect('stream') : undefined}
+            onNavigateOverview={
+              canAccessPage('stream') ? () => handlePageSelect('stream') : undefined
+            }
           />
         )
       case 'batch':
@@ -183,9 +179,7 @@ function AuthenticatedConsole() {
                 : 'flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 pb-6'
           }
         >
-          <Suspense fallback={<PageFallbackSkeleton />}>
-            {renderPage()}
-          </Suspense>
+          {renderPage()}
         </main>
       </div>
 

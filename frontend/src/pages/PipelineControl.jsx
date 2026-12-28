@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowRight,
@@ -102,21 +102,38 @@ function StepNode({ step, index }) {
 }
 
 export default function PipelineControl({ refreshTick, onRefreshingChange }) {
-  const [data, setData] = useState(null)
-  const [selectedArn, setSelectedArn] = useState('')
-  const [loading, setLoading] = useState(true)
+  const initialData = api.peekPipelineStatus()
+  const [data, setData] = useState(initialData)
+  const [selectedArn, setSelectedArn] = useState(
+    () => initialData?.selected_execution?.execution_arn || '',
+  )
+  const [loading, setLoading] = useState(() => !initialData)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
   const loadStatus = useCallback(
-    async (arnOverride) => {
-      setLoading(true)
+    async (arnOverride, forceRefresh = false) => {
+      const targetArn = arnOverride !== undefined ? arnOverride : selectedArn || undefined
+      const params = { execution_arn: targetArn }
+      const cached = api.peekPipelineStatus(params)
+      if (!forceRefresh && cached) {
+        setData(cached)
+        if (!arnOverride && !selectedArn && cached.selected_execution?.execution_arn) {
+          setSelectedArn(cached.selected_execution.execution_arn)
+        }
+        setLoading(false)
+        setError('')
+        return
+      }
+
+      if (!cached) setLoading(true)
       setError('')
       onRefreshingChange?.(true)
       try {
         const res = await api.getPipelineStatus({
-          execution_arn: arnOverride !== undefined ? arnOverride : selectedArn || undefined,
+          ...params,
+          ...(forceRefresh ? { refresh: 'true' } : {}),
         })
         setData(res)
         if (!arnOverride && !selectedArn && res.selected_execution?.execution_arn) {
@@ -132,9 +149,12 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
     [selectedArn, onRefreshingChange],
   )
 
+  const lastRefreshTickRef = useRef(refreshTick)
   useEffect(() => {
-    loadStatus()
-  }, [refreshTick]) // Load on mount and explicit manual Refresh (never auto-poll!)
+    const isManualRefresh = refreshTick !== lastRefreshTickRef.current
+    lastRefreshTickRef.current = refreshTick
+    loadStatus(undefined, isManualRefresh)
+  }, [refreshTick]) // Load from cache on mount; hit API only when uncached or explicit manual Refresh.
 
   const handleStartPipeline = async () => {
     if (starting) return
@@ -145,7 +165,7 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
       const res = await api.startPipeline()
       setNotice(`Execution started: ${res.name}`)
       setSelectedArn(res.execution_arn)
-      await loadStatus(res.execution_arn)
+      await loadStatus(res.execution_arn, true)
     } catch (err) {
       setError(err.message || 'Failed to start Step Functions batch pipeline.')
     } finally {
@@ -155,7 +175,7 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
 
   const handleSelectExecution = (arn) => {
     setSelectedArn(arn)
-    loadStatus(arn)
+    loadStatus(arn, false)
   }
 
   const steps = data?.steps || [
@@ -203,7 +223,7 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => loadStatus(selectedArn || undefined)}
+            onClick={() => loadStatus(selectedArn || undefined, true)}
             disabled={loading}
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-[12px] font-semibold text-[#111827] hover:bg-[#F5F6F8] disabled:opacity-50"
           >

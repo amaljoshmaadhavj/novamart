@@ -1,4 +1,6 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const CACHE_PREFIX = 'novamart_api_cache:'
+const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000
 
 // In-flight GET request deduplication so React StrictMode double-mounts never send duplicate Redshift queries.
 const inflightGetRequests = new Map()
@@ -54,13 +56,13 @@ async function request(path, options = {}) {
   return exec
 }
 
-export function readSessionCache(key, maxAgeMs = 5 * 60 * 1000) {
+export function readSessionCache(key, maxAgeMs = DEFAULT_SESSION_TTL_MS) {
   try {
     const raw = sessionStorage.getItem(key)
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || !parsed.ts) return null
-    if (Date.now() - parsed.ts > maxAgeMs) return null
+    if (maxAgeMs > 0 && Date.now() - parsed.ts > maxAgeMs) return null
     return parsed.data ?? null
   } catch {
     return null
@@ -75,23 +77,71 @@ export function writeSessionCache(key, data) {
   }
 }
 
+export function clearSessionCacheByPrefix(pathPrefix = '') {
+  try {
+    const fullPrefix = `${CACHE_PREFIX}${pathPrefix}`
+    const keysToRemove = []
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i)
+      if (key && key.startsWith(fullPrefix)) {
+        keysToRemove.push(key)
+      }
+    }
+    keysToRemove.forEach((k) => sessionStorage.removeItem(k))
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function qs(params) {
   const search = new URLSearchParams()
-  Object.entries(params || {}).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== '') {
-      search.set(key, String(value))
-    }
+  const entries = Object.entries(params || {})
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .sort(([a], [b]) => a.localeCompare(b))
+  entries.forEach(([key, value]) => {
+    search.set(key, String(value))
   })
   const str = search.toString()
   return str ? `?${str}` : ''
+}
+
+function buildCacheKey(basePath, params = {}) {
+  const clean = { ...(params || {}) }
+  delete clean.refresh
+  return `${CACHE_PREFIX}${basePath}${qs(clean)}`
+}
+
+export function peekCachedGet(basePath, params = {}) {
+  return readSessionCache(buildCacheKey(basePath, params), DEFAULT_SESSION_TTL_MS)
+}
+
+async function cachedGet(basePath, params = {}) {
+  const cleanParams = { ...(params || {}) }
+  const isRefresh = cleanParams.refresh === true || cleanParams.refresh === 'true'
+  delete cleanParams.refresh
+
+  const cacheKey = `${CACHE_PREFIX}${basePath}${qs(cleanParams)}`
+  if (!isRefresh) {
+    const cached = readSessionCache(cacheKey, DEFAULT_SESSION_TTL_MS)
+    if (cached !== null) {
+      return cached
+    }
+  }
+
+  const reqParams = isRefresh ? { ...cleanParams, refresh: 'true' } : cleanParams
+  const data = await request(`${basePath}${qs(reqParams)}`)
+  writeSessionCache(cacheKey, data)
+  return data
 }
 
 export const api = {
   getHealth: () => request('/api/health'),
 
   // POS
-  getProducts: (params = {}) => request(`/api/pos/products${qs(params)}`),
-  getPosMeta: (params = {}) => request(`/api/pos/meta${qs(params)}`),
+  peekProducts: (params = {}) => peekCachedGet('/api/pos/products', params),
+  getProducts: (params = {}) => cachedGet('/api/pos/products', params),
+  peekPosMeta: (params = {}) => peekCachedGet('/api/pos/meta', params),
+  getPosMeta: (params = {}) => cachedGet('/api/pos/meta', params),
   submitBill: (payload) =>
     request('/api/pos/bill', {
       method: 'POST',
@@ -99,22 +149,32 @@ export const api = {
     }),
 
   // Real-Time Stream Analytics
-  getStreamDashboard: () => request('/api/stream/dashboard'),
-  getStreamBills: (params = {}) => request(`/api/stream/bills${qs(params)}`),
-  getStreamBillDetail: (billId) => request(`/api/stream/bills/${encodeURIComponent(billId)}`),
+  peekStreamDashboard: () => peekCachedGet('/api/stream/dashboard'),
+  getStreamDashboard: (params = {}) => cachedGet('/api/stream/dashboard', params),
+  peekStreamBills: (params = {}) => peekCachedGet('/api/stream/bills', params),
+  getStreamBills: (params = {}) => cachedGet('/api/stream/bills', params),
+  getStreamBillDetail: (billId) =>
+    cachedGet(`/api/stream/bills/${encodeURIComponent(billId)}`),
 
   // Batch Warehouse Analytics
-  getBatchDashboard: (params = {}) => request(`/api/batch/dashboard${qs(params)}`),
-  getInventory: (params = {}) => request(`/api/batch/inventory${qs(params)}`),
-  getSalesHistory: (params = {}) => request(`/api/batch/sales-history${qs(params)}`),
+  peekBatchDashboard: () => peekCachedGet('/api/batch/dashboard'),
+  getBatchDashboard: (params = {}) => cachedGet('/api/batch/dashboard', params),
+  peekInventory: (params = {}) => peekCachedGet('/api/batch/inventory', params),
+  getInventory: (params = {}) => cachedGet('/api/batch/inventory', params),
+  peekSalesHistory: (params = {}) => peekCachedGet('/api/batch/sales-history', params),
+  getSalesHistory: (params = {}) => cachedGet('/api/batch/sales-history', params),
 
   // Pipeline Control (Step Functions)
-  getPipelineStatus: (params = {}) => request(`/api/pipeline/status${qs(params)}`),
-  startPipeline: (note) =>
-    request('/api/pipeline/start', {
+  peekPipelineStatus: (params = {}) => peekCachedGet('/api/pipeline/status', params),
+  getPipelineStatus: (params = {}) => cachedGet('/api/pipeline/status', params),
+  startPipeline: async (note) => {
+    const res = await request('/api/pipeline/start', {
       method: 'POST',
       body: JSON.stringify({ note: note || 'Manual run from NovaMart Store Console' }),
-    }),
+    })
+    clearSessionCacheByPrefix('/api/pipeline/status')
+    return res
+  },
 
   // AI Analytics Chat
   sendChat: (question, mode = 'all') =>

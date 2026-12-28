@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   BookmarkCheck,
@@ -20,12 +20,18 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { api, formatDateTime, formatINR, readSessionCache, writeSessionCache } from '../api'
+import { api, formatDateTime, formatINR } from '../api'
 
 const DRAFT_STORAGE_KEY = 'novamart_pos_draft_v1'
-const PRODUCTS_SESSION_KEY = 'novamart_pos_products_cache_v1'
-const META_SESSION_KEY = 'novamart_pos_meta_cache_v1'
-const SESSION_CACHE_TTL_MS = 5 * 60 * 1000
+
+function sortProductsAlphabetically(list) {
+  return [...(list || [])].sort((a, b) =>
+    String(a?.product_name || '').localeCompare(String(b?.product_name || ''), undefined, {
+      sensitivity: 'base',
+      numeric: true,
+    }),
+  )
+}
 
 const PAYMENT_OPTIONS = [
   { id: 'UPI', label: 'UPI', icon: Smartphone },
@@ -228,14 +234,23 @@ function ReceiptModal({ receipt, autoPrint, onClose }) {
 }
 
 export default function POSBilling({ globalSearch, refreshTick, onRefreshingChange }) {
-  const [products, setProducts] = useState([])
-  const [categories, setCategories] = useState([])
-  const [brands, setBrands] = useState([])
-  const [cacheInfo, setCacheInfo] = useState({ cached: false, table: '', ttl: 60 })
-  const [stores, setStores] = useState([])
-  const [customers, setCustomers] = useState([])
+  const initialProducts = api.peekProducts()
+  const initialMeta = api.peekPosMeta()
 
-  const [loading, setLoading] = useState(true)
+  const [products, setProducts] = useState(() =>
+    initialProducts ? sortProductsAlphabetically(initialProducts.products) : [],
+  )
+  const [categories, setCategories] = useState(() => initialProducts?.categories || [])
+  const [brands, setBrands] = useState(() => initialProducts?.brands || [])
+  const [cacheInfo, setCacheInfo] = useState(() => ({
+    cached: Boolean(initialProducts),
+    table: initialProducts?.table_used || '',
+    ttl: initialProducts?.cache_ttl_seconds || 300,
+  }))
+  const [stores, setStores] = useState(() => initialMeta?.stores || [])
+  const [customers, setCustomers] = useState(() => initialMeta?.customers || [])
+
+  const [loading, setLoading] = useState(() => !(initialProducts && initialMeta))
   const [error, setError] = useState('')
 
   const [search, setSearch] = useState('')
@@ -244,8 +259,16 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
   // Order / Cart state
   const [cart, setCart] = useState([])
-  const [storeKey, setStoreKey] = useState('')
-  const [customerKey, setCustomerKey] = useState('')
+  const [storeKey, setStoreKey] = useState(() =>
+    initialMeta?.stores?.[0]?.store_key !== undefined
+      ? String(initialMeta.stores[0].store_key)
+      : '',
+  )
+  const [customerKey, setCustomerKey] = useState(() =>
+    initialMeta?.customers?.[0]?.customer_key !== undefined
+      ? String(initialMeta.customers[0].customer_key)
+      : '',
+  )
   const [paymentMode, setPaymentMode] = useState('UPI')
   const [draftSavedMsg, setDraftSavedMsg] = useState('')
   const [hasDraft, setHasDraft] = useState(false)
@@ -259,49 +282,47 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
   const loadCatalogAndMeta = useCallback(
     async (forceRefresh = false) => {
-      // Serve immediately from sessionStorage on cold mount / tab switches (bypassed on explicit Refresh).
-      if (!forceRefresh) {
-        const cachedProducts = readSessionCache(PRODUCTS_SESSION_KEY, SESSION_CACHE_TTL_MS)
-        const cachedMeta = readSessionCache(META_SESSION_KEY, SESSION_CACHE_TTL_MS)
-        if (cachedProducts && cachedMeta) {
-          setProducts(cachedProducts.products || [])
-          setCategories(cachedProducts.categories || [])
-          setBrands(cachedProducts.brands || [])
-          setCacheInfo({
-            cached: true,
-            table: cachedProducts.table_used,
-            ttl: cachedProducts.cache_ttl_seconds || 300,
-          })
-          const loadedStores = cachedMeta.stores || []
-          const loadedCustomers = cachedMeta.customers || []
-          setStores(loadedStores)
-          setCustomers(loadedCustomers)
-          setStoreKey((prev) => prev || String(loadedStores[0]?.store_key ?? 1))
-          setCustomerKey((prev) => prev || String(loadedCustomers[0]?.customer_key ?? 0))
-          setLoading(false)
-          setError('')
-          return
-        }
+      const hasCachedBoth = Boolean(api.peekProducts() && api.peekPosMeta())
+      if (!forceRefresh && hasCachedBoth) {
+        const prodRes = await api.getProducts()
+        const metaRes = await api.getPosMeta()
+        setProducts(sortProductsAlphabetically(prodRes.products || []))
+        setCategories(prodRes.categories || [])
+        setBrands(prodRes.brands || [])
+        setCacheInfo({
+          cached: true,
+          table: prodRes.table_used,
+          ttl: prodRes.cache_ttl_seconds || 300,
+        })
+        const loadedStores = metaRes.stores || []
+        const loadedCustomers = metaRes.customers || []
+        setStores(loadedStores)
+        setCustomers(loadedCustomers)
+        setStoreKey((prev) => prev || String(loadedStores[0]?.store_key ?? 1))
+        setCustomerKey((prev) => prev || String(loadedCustomers[0]?.customer_key ?? 0))
+        setLoading(false)
+        setError('')
+        return
       }
 
-      setLoading(true)
+      if (!hasCachedBoth || forceRefresh) {
+        setLoading(!hasCachedBoth)
+      }
       setError('')
       onRefreshingChange?.(true)
       try {
         const [prodRes, metaRes] = await Promise.all([
-          api.getProducts({ refresh: forceRefresh ? 'true' : undefined }),
-          api.getPosMeta({ refresh: forceRefresh ? 'true' : undefined }),
+          api.getProducts(forceRefresh ? { refresh: 'true' } : {}),
+          api.getPosMeta(forceRefresh ? { refresh: 'true' } : {}),
         ])
-        setProducts(prodRes.products || [])
+        setProducts(sortProductsAlphabetically(prodRes.products || []))
         setCategories(prodRes.categories || [])
         setBrands(prodRes.brands || [])
         setCacheInfo({
-          cached: prodRes.cached,
+          cached: Boolean(prodRes.cached),
           table: prodRes.table_used,
           ttl: prodRes.cache_ttl_seconds || 300,
         })
-        writeSessionCache(PRODUCTS_SESSION_KEY, prodRes)
-        writeSessionCache(META_SESSION_KEY, metaRes)
 
         const loadedStores = metaRes.stores || []
         const loadedCustomers = metaRes.customers || []
@@ -319,8 +340,11 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
     [onRefreshingChange],
   )
 
+  const lastRefreshTickRef = useRef(refreshTick)
   useEffect(() => {
-    loadCatalogAndMeta(refreshTick > 0)
+    const isManualRefresh = refreshTick !== lastRefreshTickRef.current
+    lastRefreshTickRef.current = refreshTick
+    loadCatalogAndMeta(isManualRefresh)
   }, [loadCatalogAndMeta, refreshTick])
 
   useEffect(() => {

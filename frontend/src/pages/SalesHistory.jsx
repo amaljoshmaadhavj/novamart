@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ChevronLeft,
@@ -29,35 +29,59 @@ export default function SalesHistory({ globalSearch = '', refreshTick, onRefresh
   const [page, setPage] = useState(1)
   const pageSize = 25
 
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const effectiveSearch = search || globalSearch || ''
+  const initialData = api.peekSalesHistory({
+    source,
+    search: effectiveSearch || undefined,
+    payment_mode: paymentMode !== 'ALL' ? paymentMode : undefined,
+    page: 1,
+    page_size: pageSize,
+  })
+
+  const [data, setData] = useState(initialData)
+  const [loading, setLoading] = useState(() => !initialData)
   const [error, setError] = useState('')
 
-  const effectiveSearch = search || globalSearch || ''
-
-  const loadHistory = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    onRefreshingChange?.(true)
-    try {
-      const res = await api.getSalesHistory({
+  const loadHistory = useCallback(
+    async (forceRefresh = false) => {
+      const params = {
         source,
         search: effectiveSearch || undefined,
         payment_mode: paymentMode !== 'ALL' ? paymentMode : undefined,
         page,
         page_size: pageSize,
-      })
-      setData(res)
-    } catch (err) {
-      setError(err.message || 'Failed to load sales history.')
-    } finally {
-      setLoading(false)
-      onRefreshingChange?.(false)
-    }
-  }, [source, effectiveSearch, paymentMode, page, onRefreshingChange])
+      }
+      const cached = api.peekSalesHistory(params)
+      if (!forceRefresh && cached) {
+        setData(cached)
+        setLoading(false)
+        setError('')
+        return
+      }
+      if (!cached) setLoading(true)
+      setError('')
+      onRefreshingChange?.(true)
+      try {
+        const res = await api.getSalesHistory({
+          ...params,
+          ...(forceRefresh ? { refresh: 'true' } : {}),
+        })
+        setData(res)
+      } catch (err) {
+        setError(err.message || 'Failed to load order history.')
+      } finally {
+        setLoading(false)
+        onRefreshingChange?.(false)
+      }
+    },
+    [source, effectiveSearch, paymentMode, page, onRefreshingChange],
+  )
 
+  const lastRefreshTickRef = useRef(refreshTick)
   useEffect(() => {
-    loadHistory()
+    const isManualRefresh = refreshTick !== lastRefreshTickRef.current
+    lastRefreshTickRef.current = refreshTick
+    loadHistory(isManualRefresh)
   }, [loadHistory, refreshTick])
 
   useEffect(() => {
@@ -133,7 +157,7 @@ export default function SalesHistory({ globalSearch = '', refreshTick, onRefresh
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={loadHistory}
+              onClick={() => loadHistory(true)}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[12px] font-semibold text-[#111827] hover:bg-[#F5F6F8] disabled:opacity-50"
             >

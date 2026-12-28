@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,6 +13,30 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/batch", tags=["batch-dashboard"])
+
+# 5-minute in-memory TTL caches to eliminate slow repeated Redshift queries.
+_CACHE_TTL_SECONDS = 300.0
+_cache_lock = threading.Lock()
+_dashboard_fetch_lock = threading.Lock()
+_dashboard_cache: dict[str, Any] = {"data": None, "fetched_at": 0.0}
+_inventory_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+_sales_history_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
+def _cache_get(store: dict[tuple[Any, ...], dict[str, Any]], key: tuple[Any, ...]) -> dict[str, Any] | None:
+    now = time.monotonic()
+    with _cache_lock:
+        entry = store.get(key)
+        if entry and (now - entry["fetched_at"]) < _CACHE_TTL_SECONDS:
+            return entry["data"]
+    return None
+
+
+def _cache_set(store: dict[tuple[Any, ...], dict[str, Any]], key: tuple[Any, ...], data: dict[str, Any]) -> None:
+    with _cache_lock:
+        if len(store) > 64:
+            store.clear()
+        store[key] = {"data": data, "fetched_at": time.monotonic()}
 
 
 def _pick_col(cols: list[str], candidates: list[str]) -> str | None:
@@ -23,7 +49,31 @@ def _pick_col(cols: list[str], candidates: list[str]) -> str | None:
 
 @router.get("/dashboard")
 def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
-    """Query existing batch gold warehouse tables dynamically with safe empty-state fallbacks."""
+    """Query existing batch gold warehouse tables with 5-minute in-memory caching."""
+    now = time.monotonic()
+    with _cache_lock:
+        if (
+            not refresh
+            and _dashboard_cache["data"] is not None
+            and (now - _dashboard_cache["fetched_at"]) < _CACHE_TTL_SECONDS
+        ):
+            return {**_dashboard_cache["data"], "cached": True}
+
+    with _dashboard_fetch_lock:
+        now = time.monotonic()
+        with _cache_lock:
+            if (
+                not refresh
+                and _dashboard_cache["data"] is not None
+                and (now - _dashboard_cache["fetched_at"]) < _CACHE_TTL_SECONDS
+            ):
+                return {**_dashboard_cache["data"], "cached": True}
+
+        return _compute_batch_dashboard(refresh=refresh)
+
+
+def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
+    """Compute batch warehouse dashboard payload and store in 5-minute TTL cache."""
     settings = get_settings()
     schema_q = quote_ident(settings.redshift_schema)
 
@@ -285,7 +335,7 @@ def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
             except Exception as exc:
                 logger.warning("Inventory health query failed: %s", exc)
 
-    return {
+    payload = {
         "kpis": kpis,
         "category_sales": category_sales,
         "daily_trend": daily_trend,
@@ -296,6 +346,10 @@ def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
         "available_tables": available_tables,
         "last_updated": datetime.now(timezone.utc).isoformat(),
     }
+    with _cache_lock:
+        _dashboard_cache["data"] = payload
+        _dashboard_cache["fetched_at"] = time.monotonic()
+    return {**payload, "cached": False}
 
 
 @router.get("/inventory")
@@ -304,13 +358,26 @@ def get_inventory(
     status: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
-    """Searchable, filterable, paginated inventory view from batch warehouse."""
+    """Searchable, filterable, paginated inventory view with 5-minute TTL caching."""
+    cache_key = (
+        (search or "").strip().lower(),
+        (status or "ALL").upper(),
+        int(page),
+        int(page_size),
+    )
+    if not refresh:
+        cached = _cache_get(_inventory_cache, cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
+
     settings = get_settings()
     schema_q = quote_ident(settings.redshift_schema)
 
     inv_table = aws_client.find_existing_table(
-        ["fact_inventory", "gold_fact_inventory", "inventory_fact", "gold_inventory"]
+        ["fact_inventory", "gold_fact_inventory", "inventory_fact", "gold_inventory"],
+        force_refresh=refresh,
     )
     if not inv_table:
         return {
@@ -440,7 +507,7 @@ def get_inventory(
         parameters=params or None,
     )
 
-    return {
+    result = {
         "table_present": True,
         "table_used": inv_table,
         "items": data_res["rows"],
@@ -453,6 +520,8 @@ def get_inventory(
             "out_of_stock": int(sr.get("out_of_stock") or 0),
         },
     }
+    _cache_set(_inventory_cache, cache_key, result)
+    return {**result, "cached": False}
 
 
 @router.get("/sales-history")
@@ -462,11 +531,24 @@ def get_sales_history(
     payment_mode: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
-    """Unified searchable sales history from Batch Warehouse or Live Stream tables."""
+    """Unified searchable sales history with 5-minute TTL caching."""
+    normalized_source = source.lower().strip()
+    cache_key = (
+        normalized_source,
+        (search or "").strip().lower(),
+        (payment_mode or "ALL").upper(),
+        int(page),
+        int(page_size),
+    )
+    if not refresh:
+        cached = _cache_get(_sales_history_cache, cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
+
     settings = get_settings()
     schema_q = quote_ident(settings.redshift_schema)
-    normalized_source = source.lower().strip()
     offset = (page - 1) * page_size
 
     if normalized_source == "stream":
@@ -517,7 +599,7 @@ def get_sales_history(
             """,
             parameters=params or None,
         )
-        return {
+        stream_res = {
             "table_present": True,
             "table_used": table,
             "source": "stream",
@@ -527,6 +609,8 @@ def get_sales_history(
             "page": page,
             "page_size": page_size,
         }
+        _cache_set(_sales_history_cache, cache_key, stream_res)
+        return {**stream_res, "cached": False}
 
     # Batch warehouse fact_sales
     table = aws_client.find_existing_table(
@@ -582,7 +666,7 @@ def get_sales_history(
         parameters=params or None,
     )
 
-    return {
+    batch_res = {
         "table_present": True,
         "table_used": table,
         "source": "batch",
@@ -592,3 +676,5 @@ def get_sales_history(
         "page": page,
         "page_size": page_size,
     }
+    _cache_set(_sales_history_cache, cache_key, batch_res)
+    return {**batch_res, "cached": False}

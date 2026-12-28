@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -233,48 +233,92 @@ export default function StreamDashboard({
   onNavigateBills,
   onNavigateOverview,
 }) {
-  // Overview state
-  const [dashboard, setDashboard] = useState(null)
+  // Overview state (hydrated immediately from sessionStorage if present)
+  const [dashboard, setDashboard] = useState(() => api.peekStreamDashboard())
   // Live Bills table state
-  const [billsData, setBillsData] = useState(null)
   const [billSearch, setBillSearch] = useState('')
   const [paymentFilter, setPaymentFilter] = useState('ALL')
   const [page, setPage] = useState(1)
   const pageSize = 20
 
-  const [loading, setLoading] = useState(true)
+  const effectiveSearch = billSearch || globalSearch || ''
+
+  const [billsData, setBillsData] = useState(() =>
+    api.peekStreamBills({
+      search: effectiveSearch || undefined,
+      payment_mode: paymentFilter !== 'ALL' ? paymentFilter : undefined,
+      page: 1,
+      page_size: pageSize,
+    }),
+  )
+
+  const [loading, setLoading] = useState(() =>
+    view === 'bills' ? !api.peekStreamBills({ page: 1, page_size: pageSize }) : !api.peekStreamDashboard(),
+  )
   const [error, setError] = useState('')
   const [selectedBillId, setSelectedBillId] = useState(null)
 
-  const effectiveSearch = billSearch || globalSearch || ''
-
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    onRefreshingChange?.(true)
-    try {
+  const loadData = useCallback(
+    async (forceRefresh = false) => {
       if (view === 'bills') {
-        const res = await api.getStreamBills({
+        const params = {
           search: effectiveSearch || undefined,
           payment_mode: paymentFilter !== 'ALL' ? paymentFilter : undefined,
           page,
           page_size: pageSize,
-        })
-        setBillsData(res)
+        }
+        const cached = api.peekStreamBills(params)
+        if (!forceRefresh && cached) {
+          setBillsData(cached)
+          setLoading(false)
+          setError('')
+          return
+        }
+        if (!cached) setLoading(true)
+        setError('')
+        onRefreshingChange?.(true)
+        try {
+          const res = await api.getStreamBills({
+            ...params,
+            ...(forceRefresh ? { refresh: 'true' } : {}),
+          })
+          setBillsData(res)
+        } catch (err) {
+          setError(err.message || 'Failed to query recent transactions.')
+        } finally {
+          setLoading(false)
+          onRefreshingChange?.(false)
+        }
       } else {
-        const res = await api.getStreamDashboard()
-        setDashboard(res)
+        const cached = api.peekStreamDashboard()
+        if (!forceRefresh && cached) {
+          setDashboard(cached)
+          setLoading(false)
+          setError('')
+          return
+        }
+        if (!cached) setLoading(true)
+        setError('')
+        onRefreshingChange?.(true)
+        try {
+          const res = await api.getStreamDashboard(forceRefresh ? { refresh: 'true' } : {})
+          setDashboard(res)
+        } catch (err) {
+          setError(err.message || 'Failed to load live overview.')
+        } finally {
+          setLoading(false)
+          onRefreshingChange?.(false)
+        }
       }
-    } catch (err) {
-      setError(err.message || 'Failed to query Redshift stream tables.')
-    } finally {
-      setLoading(false)
-      onRefreshingChange?.(false)
-    }
-  }, [view, effectiveSearch, paymentFilter, page, onRefreshingChange])
+    },
+    [view, effectiveSearch, paymentFilter, page, onRefreshingChange],
+  )
 
+  const lastRefreshTickRef = useRef(refreshTick)
   useEffect(() => {
-    loadData()
+    const isManualRefresh = refreshTick !== lastRefreshTickRef.current
+    lastRefreshTickRef.current = refreshTick
+    loadData(isManualRefresh)
   }, [loadData, refreshTick])
 
   useEffect(() => {
@@ -323,7 +367,7 @@ export default function StreamDashboard({
         )}
         <button
           type="button"
-          onClick={loadData}
+          onClick={() => loadData(true)}
           disabled={loading}
           className="inline-flex items-center gap-1.5 rounded-xl bg-[#F97316] px-3 py-2 text-[12px] font-semibold text-white hover:bg-[#EA580C] disabled:opacity-60 shadow-sm"
         >

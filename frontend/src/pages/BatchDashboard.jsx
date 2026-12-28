@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   Boxes,
@@ -55,18 +55,26 @@ function KpiCard({ title, value, subtitle, icon: Icon, accent = 'charcoal' }) {
 }
 
 export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavigate, canAccessSync = true }) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const initialData = api.peekBatchDashboard()
+  const [data, setData] = useState(initialData)
+  const [loading, setLoading] = useState(() => !initialData)
   const [error, setError] = useState('')
   const [showDataSources, setShowDataSources] = useState(false)
 
   const loadData = useCallback(
     async (force = false) => {
-      setLoading(true)
+      const cached = api.peekBatchDashboard()
+      if (!force && cached) {
+        setData(cached)
+        setLoading(false)
+        setError('')
+        return
+      }
+      if (!cached) setLoading(true)
       setError('')
       onRefreshingChange?.(true)
       try {
-        const res = await api.getBatchDashboard({ refresh: force ? 'true' : undefined })
+        const res = await api.getBatchDashboard(force ? { refresh: 'true' } : {})
         setData(res)
       } catch (err) {
         setError(err.message || 'Failed to load sales analytics.')
@@ -78,8 +86,11 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
     [onRefreshingChange],
   )
 
+  const lastRefreshTickRef = useRef(refreshTick)
   useEffect(() => {
-    loadData(refreshTick > 0)
+    const isManualRefresh = refreshTick !== lastRefreshTickRef.current
+    lastRefreshTickRef.current = refreshTick
+    loadData(isManualRefresh)
   }, [loadData, refreshTick])
 
   const kpis = data?.kpis || {}

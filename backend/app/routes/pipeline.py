@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,6 +14,11 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
+
+# 5-minute in-memory TTL cache for status checks (cleared immediately on manual start).
+_CACHE_TTL_SECONDS = 300.0
+_cache_lock = threading.Lock()
+_status_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
 
 PIPELINE_STEPS = [
     ("BronzeToSilver", "Bronze to Silver", "Cleanses raw POS & batch files into typed Silver Parquet tables."),
@@ -102,6 +109,8 @@ def start_pipeline(body: StartPipelineRequest | None = None) -> dict[str, Any]:
         "note": (body.note if body and body.note else "Manual run from Pipeline Control"),
     }
     started = aws_client.start_batch_execution(input_payload=input_payload, name=exec_name)
+    with _cache_lock:
+        _status_cache.clear()
     return {
         "status": "RUNNING",
         "name": exec_name,
@@ -115,8 +124,17 @@ def start_pipeline(body: StartPipelineRequest | None = None) -> dict[str, Any]:
 def get_pipeline_status(
     execution_arn: str | None = Query(default=None),
     limit: int = Query(default=15, ge=1, le=50),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
-    """List recent Step Functions executions and derive visual 3-step stage progress."""
+    """List recent Step Functions executions with 5-minute caching (bypassed on refresh=true)."""
+    cache_key = (execution_arn or "", int(limit))
+    now = time.monotonic()
+    if not refresh:
+        with _cache_lock:
+            entry = _status_cache.get(cache_key)
+            if entry and (now - entry["fetched_at"]) < _CACHE_TTL_SECONDS:
+                return {**entry["data"], "cached": True}
+
     settings = get_settings()
     executions = aws_client.list_batch_executions(max_results=limit)
 
@@ -144,7 +162,7 @@ def get_pipeline_status(
         except Exception as exc:
             logger.warning("Could not load execution history for %s: %s", selected_arn, exc)
 
-    return {
+    payload = {
         "state_machine_arn": settings.step_function_arn,
         "region": settings.aws_region,
         "executions": executions,
@@ -164,3 +182,8 @@ def get_pipeline_status(
         "steps": steps,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
+    with _cache_lock:
+        if len(_status_cache) > 32:
+            _status_cache.clear()
+        _status_cache[cache_key] = {"data": payload, "fetched_at": time.monotonic()}
+    return {**payload, "cached": False}
