@@ -65,6 +65,7 @@ export default function AuthPage() {
   const [password, setPassword] = useState('')
   const [role, setRole] = useState('Cashier')
   const [showPassword, setShowPassword] = useState(false)
+  const [selectedDemoRole, setSelectedDemoRole] = useState('')
   const [error, setError] = useState('')
 
   const switchMode = (nextMode) => {
@@ -87,13 +88,11 @@ export default function AuthPage() {
   }
 
   const handleQuickDemo = (account) => {
+    setMode('login')
     setError('')
     setEmail(account.email)
     setPassword(account.password)
-    const result = login(account.email, account.password)
-    if (!result.ok) {
-      setError(result.error)
-    }
+    setSelectedDemoRole(account.role)
   }
 
   return (
@@ -303,19 +302,22 @@ export default function AuthPage() {
                 </p>
                 <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#16A34A]">
                   <CheckCircle2 className="h-3 w-3" />
-                  1-click access
+                  Auto-fill credentials
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {DEMO_ACCOUNTS.map((acc) => {
                   const meta = DEMO_META[acc.role]
+                  const isSelected = selectedDemoRole === acc.role
                   return (
                     <button
                       key={acc.email}
                       type="button"
                       onClick={() => handleQuickDemo(acc)}
-                      className={`rounded-xl border px-2.5 py-2 text-center transition-all ${meta.pill}`}
-                      title={`Sign in as ${acc.email}`}
+                      className={`rounded-xl border px-2.5 py-2 text-center transition-all ${meta.pill} ${
+                        isSelected ? 'ring-2 ring-offset-2 ring-[#F97316]/60 scale-[1.02]' : ''
+                      }`}
+                      title={`Auto-fill ${acc.email}`}
                     >
                       <div className="text-[12px] font-bold leading-tight">{meta.label}</div>
                       <div className={`text-[9px] leading-tight mt-0.5 truncate ${meta.descClass}`}>
