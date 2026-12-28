@@ -1,4 +1,5 @@
 import React from 'react'
+import { NavLink, useNavigate } from 'react-router-dom'
 import {
   Activity,
   BarChart3,
@@ -22,28 +23,28 @@ const NAV_SECTIONS = [
   {
     title: 'Sales & Checkout',
     items: [
-      { id: 'pos', label: 'Point of Sale', icon: ShoppingCart },
+      { id: 'pos', path: '/pos', label: 'Point of Sale', icon: ShoppingCart },
     ],
   },
   {
     title: 'Live Operations',
     items: [
-      { id: 'stream', label: 'Live Overview', icon: Activity, badge: 'LIVE' },
-      { id: 'live_bills', label: 'Recent Transactions', icon: ReceiptText },
+      { id: 'stream', path: '/live-overview', label: 'Live Overview', icon: Activity, badge: 'LIVE' },
+      { id: 'live_bills', path: '/transactions', label: 'Recent Transactions', icon: ReceiptText },
     ],
   },
   {
     title: 'Analytics & Catalog',
     items: [
-      { id: 'batch', label: 'Sales Analytics', icon: BarChart3 },
-      { id: 'inventory', label: 'Inventory', icon: Boxes },
-      { id: 'sales_history', label: 'Order History', icon: Clock },
+      { id: 'batch', path: '/sales-analytics', label: 'Sales Analytics', icon: BarChart3 },
+      { id: 'inventory', path: '/inventory', label: 'Inventory', icon: Boxes },
+      { id: 'sales_history', path: '/orders', label: 'Order History', icon: Clock },
     ],
   },
   {
     title: 'System & Data',
     items: [
-      { id: 'pipeline', label: 'Data Sync', icon: Workflow },
+      { id: 'pipeline', path: '/data-sync', label: 'Data Sync', icon: Workflow },
     ],
   },
 ]
@@ -62,9 +63,10 @@ function NovaMartLogo() {
 
 export default function Sidebar({ activePage, onSelectPage, mobileOpen, onCloseMobile }) {
   const { user, canAccessPage, logout } = useAuth()
+  const navigate = useNavigate()
 
   const handleSelect = (id) => {
-    onSelectPage(id)
+    onSelectPage?.(id)
     if (onCloseMobile) onCloseMobile()
   }
 
@@ -132,34 +134,43 @@ export default function Sidebar({ activePage, onSelectPage, mobileOpen, onCloseM
             <div className="space-y-0.5">
               {section.items.map((item) => {
                 const Icon = item.icon
-                const isActive = activePage === item.id
                 return (
-                  <button
+                  <NavLink
                     key={item.id}
-                    type="button"
+                    to={item.path}
                     onClick={() => handleSelect(item.id)}
-                    className={`group relative w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-all ${
-                      isActive
-                        ? 'bg-[#FFF7ED] text-[#F97316] font-semibold'
-                        : 'text-[#374151] hover:bg-[#F5F6F8] hover:text-[#111827]'
-                    }`}
+                    className={({ isActive }) => {
+                      const active = isActive || activePage === item.id
+                      return `group relative w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-all ${
+                        active
+                          ? 'bg-[#FFF7ED] text-[#F97316] font-semibold'
+                          : 'text-[#374151] hover:bg-[#F5F6F8] hover:text-[#111827]'
+                      }`
+                    }}
                   >
-                    {isActive && (
-                      <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[#F97316]" />
-                    )}
-                    <Icon
-                      className={`h-[18px] w-[18px] shrink-0 transition-colors ${
-                        isActive ? 'text-[#F97316]' : 'text-[#6B7280] group-hover:text-[#111827]'
-                      }`}
-                    />
-                    <span className="truncate flex-1 text-left">{item.label}</span>
-                    {item.badge && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#F0FDF4] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#16A34A] border border-[#BBF7D0]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
+                    {({ isActive }) => {
+                      const active = isActive || activePage === item.id
+                      return (
+                        <>
+                          {active && (
+                            <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[#F97316]" />
+                          )}
+                          <Icon
+                            className={`h-[18px] w-[18px] shrink-0 transition-colors ${
+                              active ? 'text-[#F97316]' : 'text-[#6B7280] group-hover:text-[#111827]'
+                            }`}
+                          />
+                          <span className="truncate flex-1 text-left">{item.label}</span>
+                          {item.badge && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#F0FDF4] px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-[#16A34A] border border-[#BBF7D0]">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
+                              {item.badge}
+                            </span>
+                          )}
+                        </>
+                      )
+                    }}
+                  </NavLink>
                 )
               })}
             </div>
@@ -174,6 +185,7 @@ export default function Sidebar({ activePage, onSelectPage, mobileOpen, onCloseM
           onClick={() => {
             if (onCloseMobile) onCloseMobile()
             logout()
+            navigate('/login', { replace: true })
           }}
           className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-[12px] font-semibold text-[#374151] hover:border-red-200 hover:bg-red-50 hover:text-[#EF4444] transition-colors"
         >

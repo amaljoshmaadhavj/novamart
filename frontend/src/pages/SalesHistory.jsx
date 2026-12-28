@@ -11,15 +11,78 @@ import {
 } from 'lucide-react'
 import { api, exportToCSV, formatDateTime, formatINR, formatNumber } from '../api'
 
-const CURRENCY_COL_RE = /(total|amount|revenue|sales|gst|price|discount|subtotal|tax|mrp)/i
+const CURRENCY_COL_RE = /(total|amount|revenue|sales|gst|price|subtotal|tax|mrp|cogs|profit|discount_amount)/i
+const PCT_COL_RE = /(_pct$|^discount_pct$|percent|percentage)/i
 const DATE_COL_RE = /(bill_ts|created_at|updated_at|_ts$)/i
+const DATE_KEY_COL_RE = /date_key$/i
+
+function formatDateKey(val) {
+  const digits = String(val ?? '').replace(/\D/g, '')
+  if (digits.length !== 8) return String(val)
+  const year = Number(digits.slice(0, 4))
+  const month = Number(digits.slice(4, 6))
+  const day = Number(digits.slice(6, 8))
+  const d = new Date(year, month - 1, day)
+  if (Number.isNaN(d.getTime()) || d.getMonth() !== month - 1 || d.getDate() !== day) {
+    return String(val)
+  }
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  })
+}
+
+function formatPercent(val) {
+  const num = Number(val)
+  if (Number.isNaN(num)) return String(val)
+  const clean = Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, '')
+  return `${clean}%`
+}
+
+function isCurrencyCol(col) {
+  return !PCT_COL_RE.test(col) && CURRENCY_COL_RE.test(col)
+}
 
 function formatCellValue(col, val) {
   if (val === null || val === undefined || val === '') return '—'
+  if (DATE_KEY_COL_RE.test(col)) return formatDateKey(val)
+  if (PCT_COL_RE.test(col)) return formatPercent(val)
   if (DATE_COL_RE.test(col)) return formatDateTime(val)
-  if (CURRENCY_COL_RE.test(col) && !Number.isNaN(Number(val))) return formatINR(val)
+  if (isCurrencyCol(col) && !Number.isNaN(Number(val))) return formatINR(val)
   if (typeof val === 'number') return formatNumber(val)
   return String(val)
+}
+
+function PaymentModePill({ value }) {
+  const raw = String(value || '').trim()
+  const upper = raw.toUpperCase()
+  if (!raw || upper === 'UNKNOWN' || upper === 'N/A' || upper === 'NULL') {
+    return (
+      <span className="inline-flex rounded-full bg-[#F3F4F6] border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-semibold text-[#6B7280]">
+        Other
+      </span>
+    )
+  }
+  if (upper === 'CASH') {
+    return (
+      <span className="inline-flex rounded-full bg-[#F0FDF4] border border-[#BBF7D0] px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
+        {upper}
+      </span>
+    )
+  }
+  if (upper.includes('CARD')) {
+    return (
+      <span className="inline-flex rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-[#111827]">
+        {upper}
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex rounded-full bg-[#FFF7ED] border border-[#FED7AA] px-2 py-0.5 text-[10px] font-bold text-[#C2410C]">
+      {upper}
+    </span>
+  )
 }
 
 export default function SalesHistory({ globalSearch = '', refreshTick, onRefreshingChange }) {
@@ -192,7 +255,7 @@ export default function SalesHistory({ globalSearch = '', refreshTick, onRefresh
                       <th
                         key={col}
                         className={`px-4 py-2.5 font-semibold text-[#374151] whitespace-nowrap ${
-                          CURRENCY_COL_RE.test(col) ? 'text-right' : 'text-left'
+                          isCurrencyCol(col) || PCT_COL_RE.test(col) ? 'text-right' : 'text-left'
                         }`}
                       >
                         {col.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())}
@@ -243,20 +306,19 @@ export default function SalesHistory({ globalSearch = '', refreshTick, onRefresh
                   rows.map((row, rIdx) => (
                     <tr key={rIdx} className="hover:bg-[#FFF7ED]/40">
                       {columns.map((col) => {
-                        const isCurrency = CURRENCY_COL_RE.test(col)
+                        const isCurrency = isCurrencyCol(col)
+                        const isPct = PCT_COL_RE.test(col)
                         const isPayment = col.toLowerCase().includes('payment')
                         const isId = col.toLowerCase().endsWith('_id')
                         return (
                           <td
                             key={col}
                             className={`px-4 py-2.5 whitespace-nowrap tabular-nums ${
-                              isCurrency ? 'text-right font-medium text-[#111827]' : 'text-[#374151]'
+                              isCurrency || isPct ? 'text-right font-medium text-[#111827]' : 'text-[#374151]'
                             } ${isId ? 'font-mono font-semibold text-[#111827]' : ''}`}
                           >
-                            {isPayment && row[col] ? (
-                              <span className="inline-flex rounded-full bg-[#FFF7ED] border border-[#FED7AA] px-2 py-0.5 text-[10px] font-bold text-[#C2410C]">
-                                {String(row[col]).toUpperCase()}
-                              </span>
+                            {isPayment ? (
+                              <PaymentModePill value={row[col]} />
                             ) : (
                               formatCellValue(col, row[col])
                             )}

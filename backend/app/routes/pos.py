@@ -176,8 +176,15 @@ def get_products(
     refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Return product catalog with 5-minute in-memory caching to reduce RPU consumption."""
+    req_start = time.perf_counter()
     settings = get_settings()
     items, from_cache, table_used = _load_products(force_refresh=refresh)
+    logger.info(
+        "GET /api/pos/products completed in %d ms (cached=%s, count=%d)",
+        int((time.perf_counter() - req_start) * 1000),
+        from_cache,
+        len(items),
+    )
 
     all_categories = sorted({p["category"] for p in items if p["category"]})
     all_brands = sorted({p["brand"] for p in items if p["brand"]})

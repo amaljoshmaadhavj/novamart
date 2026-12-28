@@ -127,12 +127,14 @@ def get_pipeline_status(
     refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     """List recent Step Functions executions with 5-minute caching (bypassed on refresh=true)."""
+    req_start = time.perf_counter()
     cache_key = (execution_arn or "", int(limit))
     now = time.monotonic()
     if not refresh:
         with _cache_lock:
             entry = _status_cache.get(cache_key)
             if entry and (now - entry["fetched_at"]) < _CACHE_TTL_SECONDS:
+                logger.info("GET /api/pipeline/status served from cache in %d ms", int((time.perf_counter() - req_start) * 1000))
                 return {**entry["data"], "cached": True}
 
     settings = get_settings()

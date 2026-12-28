@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -49,7 +50,8 @@ def _pick_col(cols: list[str], candidates: list[str]) -> str | None:
 
 @router.get("/dashboard")
 def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
-    """Query existing batch gold warehouse tables with 5-minute in-memory caching."""
+    """Query existing batch gold warehouse tables concurrently with 5-minute in-memory caching."""
+    req_start = time.perf_counter()
     now = time.monotonic()
     with _cache_lock:
         if (
@@ -57,6 +59,7 @@ def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
             and _dashboard_cache["data"] is not None
             and (now - _dashboard_cache["fetched_at"]) < _CACHE_TTL_SECONDS
         ):
+            logger.info("GET /api/batch/dashboard served from cache in %d ms", int((time.perf_counter() - req_start) * 1000))
             return {**_dashboard_cache["data"], "cached": True}
 
     with _dashboard_fetch_lock:
@@ -69,11 +72,13 @@ def get_batch_dashboard(refresh: bool = Query(default=False)) -> dict[str, Any]:
             ):
                 return {**_dashboard_cache["data"], "cached": True}
 
-        return _compute_batch_dashboard(refresh=refresh)
+        result = _compute_batch_dashboard(refresh=refresh)
+        logger.info("GET /api/batch/dashboard completed in %d ms (cached=False)", int((time.perf_counter() - req_start) * 1000))
+        return result
 
 
 def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
-    """Compute batch warehouse dashboard payload and store in 5-minute TTL cache."""
+    """Compute batch warehouse dashboard payload using parallel Redshift Data API calls."""
     settings = get_settings()
     schema_q = quote_ident(settings.redshift_schema)
 
@@ -122,177 +127,173 @@ def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
         "table_present": bool(inv_table),
     }
 
-    # --- Sales KPIs, Category Sales & Trend ---
-    if sales_table:
-        scols = aws_client.get_table_columns(sales_table)
-        rev_col = _pick_col(
-            scols,
-            [
-                "net_amount",
-                "net_sales",
-                "total_amount",
-                "line_total",
-                "revenue",
-                "sales_amount",
-                "grand_total",
-                "gross_amount",
-                "amount",
-            ],
-        )
-        qty_col = _pick_col(scols, ["quantity", "qty", "units_sold", "units"])
-        order_col = _pick_col(scols, ["order_id", "invoice_id", "bill_id", "transaction_id", "sale_id"])
-        pk_col = _pick_col(scols, ["product_key", "product_id", "sku"])
-        cat_col_direct = _pick_col(scols, ["category", "category_name", "product_category"])
-        date_col = _pick_col(scols, ["sale_date", "order_date", "bill_ts", "date", "transaction_date", "created_at"])
-        date_key_col = _pick_col(scols, ["order_date_key", "date_key", "sale_date_key", "bill_date_key"])
+    # Resolve column names synchronously from cached schema metadata before fanning out.
+    scols = aws_client.get_table_columns(sales_table) if sales_table else []
+    rev_col = _pick_col(
+        scols,
+        [
+            "net_amount",
+            "net_sales",
+            "total_amount",
+            "line_total",
+            "revenue",
+            "sales_amount",
+            "grand_total",
+            "gross_amount",
+            "amount",
+        ],
+    )
+    qty_col = _pick_col(scols, ["quantity", "qty", "units_sold", "units"])
+    order_col = _pick_col(scols, ["order_id", "invoice_id", "bill_id", "transaction_id", "sale_id"])
+    pk_col = _pick_col(scols, ["product_key", "product_id", "sku"])
+    cat_col_direct = _pick_col(scols, ["category", "category_name", "product_category"])
+    date_col = _pick_col(scols, ["sale_date", "order_date", "bill_ts", "date", "transaction_date", "created_at"])
+    date_key_col = _pick_col(scols, ["order_date_key", "date_key", "sale_date_key", "bill_date_key"])
 
-        rev_expr = f"COALESCE(SUM({quote_ident(rev_col)}), 0)" if rev_col else "0"
-        qty_expr = f"COALESCE(SUM({quote_ident(qty_col)}), 0)" if qty_col else "0"
-        ord_expr = f"COUNT(DISTINCT {quote_ident(order_col)})" if order_col else "COUNT(*)"
+    rev_expr = f"COALESCE(SUM({quote_ident(rev_col)}), 0)" if rev_col else "0"
+    qty_expr = f"COALESCE(SUM({quote_ident(qty_col)}), 0)" if qty_col else "0"
+    ord_expr = f"COUNT(DISTINCT {quote_ident(order_col)})" if order_col else "COUNT(*)"
 
+    def fetch_sales_kpis() -> dict[str, Any]:
+        if not sales_table:
+            return {}
         try:
             res = aws_client.execute_query(
                 f"SELECT {rev_expr} AS batch_revenue, {ord_expr} AS total_orders, {qty_expr} AS units_sold "
                 f"FROM {schema_q}.{quote_ident(sales_table)}"
             )
-            if res["rows"]:
-                r = res["rows"][0]
-                kpis["batch_revenue"] = round(float(r.get("batch_revenue") or 0), 2)
-                kpis["total_orders"] = int(r.get("total_orders") or 0)
-                kpis["units_sold"] = int(r.get("units_sold") or 0)
+            return res["rows"][0] if res["rows"] else {}
         except Exception as exc:
             logger.warning("Batch sales KPI query failed on %s: %s", sales_table, exc)
+            return {}
 
-        # Category sales (direct column or join to gold_dim_product)
-        if rev_col:
-            try:
-                if cat_col_direct:
-                    cat_sql = f"""
-                        SELECT
-                            COALESCE({quote_ident(cat_col_direct)}, 'Uncategorized') AS category,
-                            COALESCE(SUM({quote_ident(rev_col)}), 0) AS revenue,
-                            {qty_expr} AS units
-                        FROM {schema_q}.{quote_ident(sales_table)}
-                        GROUP BY COALESCE({quote_ident(cat_col_direct)}, 'Uncategorized')
-                        ORDER BY revenue DESC
-                        LIMIT 10
-                    """
-                    cres = aws_client.execute_query(cat_sql)
-                    category_sales = [
-                        {
-                            "category": str(r.get("category") or "Uncategorized"),
-                            "revenue": round(float(r.get("revenue") or 0), 2),
-                            "units": int(r.get("units") or 0),
-                        }
-                        for r in cres["rows"]
-                    ]
-                elif pk_col and prod_table:
-                    pcols = aws_client.get_table_columns(prod_table)
-                    p_pk = _pick_col(pcols, ["product_key", "product_id", "id", "sku"])
-                    p_cat = _pick_col(pcols, ["category", "category_name", "product_category", "department"])
-                    if p_pk and p_cat:
-                        qty_join = f"COALESCE(SUM(s.{quote_ident(qty_col)}), 0)" if qty_col else "COUNT(*)"
-                        cat_sql = f"""
-                            SELECT
-                                COALESCE(p.{quote_ident(p_cat)}, 'Uncategorized') AS category,
-                                COALESCE(SUM(s.{quote_ident(rev_col)}), 0) AS revenue,
-                                {qty_join} AS units
-                            FROM {schema_q}.{quote_ident(sales_table)} s
-                            LEFT JOIN {schema_q}.{quote_ident(prod_table)} p
-                                ON CAST(s.{quote_ident(pk_col)} AS VARCHAR) = CAST(p.{quote_ident(p_pk)} AS VARCHAR)
-                            GROUP BY COALESCE(p.{quote_ident(p_cat)}, 'Uncategorized')
-                            ORDER BY revenue DESC
-                            LIMIT 10
-                        """
-                        cres = aws_client.execute_query(cat_sql)
-                        category_sales = [
-                            {
-                                "category": str(r.get("category") or "Uncategorized"),
-                                "revenue": round(float(r.get("revenue") or 0), 2),
-                                "units": int(r.get("units") or 0),
-                            }
-                            for r in cres["rows"]
-                        ]
-            except Exception as exc:
-                logger.warning("Category sales query failed: %s", exc)
+    def fetch_category_sales() -> list[dict[str, Any]]:
+        if not sales_table or not rev_col:
+            return []
+        try:
+            if cat_col_direct:
+                cat_sql = f"""
+                    SELECT
+                        COALESCE({quote_ident(cat_col_direct)}, 'Uncategorized') AS category,
+                        COALESCE(SUM({quote_ident(rev_col)}), 0) AS revenue,
+                        {qty_expr} AS units
+                    FROM {schema_q}.{quote_ident(sales_table)}
+                    GROUP BY COALESCE({quote_ident(cat_col_direct)}, 'Uncategorized')
+                    ORDER BY revenue DESC
+                    LIMIT 10
+                """
+            elif pk_col and prod_table:
+                pcols = aws_client.get_table_columns(prod_table)
+                p_pk = _pick_col(pcols, ["product_key", "product_id", "id", "sku"])
+                p_cat = _pick_col(pcols, ["category", "category_name", "product_category", "department"])
+                if not (p_pk and p_cat):
+                    return []
+                qty_join = f"COALESCE(SUM(s.{quote_ident(qty_col)}), 0)" if qty_col else "COUNT(*)"
+                cat_sql = f"""
+                    SELECT
+                        COALESCE(p.{quote_ident(p_cat)}, 'Uncategorized') AS category,
+                        COALESCE(SUM(s.{quote_ident(rev_col)}), 0) AS revenue,
+                        {qty_join} AS units
+                    FROM {schema_q}.{quote_ident(sales_table)} s
+                    LEFT JOIN {schema_q}.{quote_ident(prod_table)} p
+                        ON CAST(s.{quote_ident(pk_col)} AS VARCHAR) = CAST(p.{quote_ident(p_pk)} AS VARCHAR)
+                    GROUP BY COALESCE(p.{quote_ident(p_cat)}, 'Uncategorized')
+                    ORDER BY revenue DESC
+                    LIMIT 10
+                """
+            else:
+                return []
 
-        # Daily trend
-        if rev_col:
-            try:
-                if date_col:
-                    ts_sql = f"""
-                        SELECT
-                            TO_CHAR(CAST({quote_ident(date_col)} AS DATE), 'YYYY-MM-DD') AS day,
-                            COALESCE(SUM({quote_ident(rev_col)}), 0) AS revenue,
-                            {ord_expr} AS orders
-                        FROM {schema_q}.{quote_ident(sales_table)}
-                        WHERE {quote_ident(date_col)} IS NOT NULL
-                        GROUP BY CAST({quote_ident(date_col)} AS DATE)
-                        ORDER BY CAST({quote_ident(date_col)} AS DATE) DESC
-                        LIMIT 14
-                    """
-                    tres = aws_client.execute_query(ts_sql)
-                    daily_trend = [
-                        {
-                            "day": str(r.get("day") or ""),
-                            "revenue": round(float(r.get("revenue") or 0), 2),
-                            "orders": int(r.get("orders") or 0),
-                        }
-                        for r in reversed(tres["rows"])
-                    ]
-                elif date_key_col and date_table:
-                    dcols = aws_client.get_table_columns(date_table)
-                    dk_col = _pick_col(dcols, ["date_key"])
-                    dv_col = _pick_col(dcols, ["full_date", "date", "calendar_date", "day_date"])
-                    if dk_col and dv_col:
-                        ts_sql = f"""
-                            SELECT
-                                TO_CHAR(CAST(d.{quote_ident(dv_col)} AS DATE), 'YYYY-MM-DD') AS day,
-                                COALESCE(SUM(s.{quote_ident(rev_col)}), 0) AS revenue,
-                                COUNT(*) AS orders
-                            FROM {schema_q}.{quote_ident(sales_table)} s
-                            JOIN {schema_q}.{quote_ident(date_table)} d
-                                ON s.{quote_ident(date_key_col)} = d.{quote_ident(dk_col)}
-                            GROUP BY CAST(d.{quote_ident(dv_col)} AS DATE)
-                            ORDER BY CAST(d.{quote_ident(dv_col)} AS DATE) DESC
-                            LIMIT 14
-                        """
-                        tres = aws_client.execute_query(ts_sql)
-                        daily_trend = [
-                            {
-                                "day": str(r.get("day") or ""),
-                                "revenue": round(float(r.get("revenue") or 0), 2),
-                                "orders": int(r.get("orders") or 0),
-                            }
-                            for r in reversed(tres["rows"])
-                        ]
-            except Exception as exc:
-                logger.warning("Daily batch trend query failed: %s", exc)
+            cres = aws_client.execute_query(cat_sql)
+            return [
+                {
+                    "category": str(r.get("category") or "Uncategorized"),
+                    "revenue": round(float(r.get("revenue") or 0), 2),
+                    "units": int(r.get("units") or 0),
+                }
+                for r in cres["rows"]
+            ]
+        except Exception as exc:
+            logger.warning("Category sales query failed: %s", exc)
+            return []
 
-    # --- Customers count ---
-    if cust_table:
+    def fetch_daily_trend() -> list[dict[str, Any]]:
+        if not sales_table or not rev_col:
+            return []
+        try:
+            if date_col:
+                ts_sql = f"""
+                    SELECT
+                        TO_CHAR(CAST({quote_ident(date_col)} AS DATE), 'YYYY-MM-DD') AS day,
+                        COALESCE(SUM({quote_ident(rev_col)}), 0) AS revenue,
+                        {ord_expr} AS orders
+                    FROM {schema_q}.{quote_ident(sales_table)}
+                    WHERE {quote_ident(date_col)} IS NOT NULL
+                    GROUP BY CAST({quote_ident(date_col)} AS DATE)
+                    ORDER BY CAST({quote_ident(date_col)} AS DATE) DESC
+                    LIMIT 14
+                """
+            elif date_key_col and date_table:
+                dcols = aws_client.get_table_columns(date_table)
+                dk_col = _pick_col(dcols, ["date_key"])
+                dv_col = _pick_col(dcols, ["full_date", "date", "calendar_date", "day_date"])
+                if not (dk_col and dv_col):
+                    return []
+                ts_sql = f"""
+                    SELECT
+                        TO_CHAR(CAST(d.{quote_ident(dv_col)} AS DATE), 'YYYY-MM-DD') AS day,
+                        COALESCE(SUM(s.{quote_ident(rev_col)}), 0) AS revenue,
+                        COUNT(*) AS orders
+                    FROM {schema_q}.{quote_ident(sales_table)} s
+                    JOIN {schema_q}.{quote_ident(date_table)} d
+                        ON s.{quote_ident(date_key_col)} = d.{quote_ident(dk_col)}
+                    GROUP BY CAST(d.{quote_ident(dv_col)} AS DATE)
+                    ORDER BY CAST(d.{quote_ident(dv_col)} AS DATE) DESC
+                    LIMIT 14
+                """
+            else:
+                return []
+
+            tres = aws_client.execute_query(ts_sql)
+            return [
+                {
+                    "day": str(r.get("day") or ""),
+                    "revenue": round(float(r.get("revenue") or 0), 2),
+                    "orders": int(r.get("orders") or 0),
+                }
+                for r in reversed(tres["rows"])
+            ]
+        except Exception as exc:
+            logger.warning("Daily batch trend query failed: %s", exc)
+            return []
+
+    def fetch_customer_count() -> int:
+        if not cust_table:
+            return 0
         try:
             cres = aws_client.execute_query(
                 f"SELECT COUNT(*) AS cnt FROM {schema_q}.{quote_ident(cust_table)}"
             )
-            if cres["rows"]:
-                kpis["total_customers"] = int(cres["rows"][0].get("cnt") or 0)
+            return int(cres["rows"][0].get("cnt") or 0) if cres["rows"] else 0
         except Exception as exc:
             logger.warning("Customer count query failed: %s", exc)
+            return 0
 
-    # --- Product SKU count ---
-    if prod_table:
+    def fetch_sku_count() -> int:
+        if not prod_table:
+            return 0
         try:
             pres = aws_client.execute_query(
                 f"SELECT COUNT(*) AS cnt FROM {schema_q}.{quote_ident(prod_table)}"
             )
-            if pres["rows"]:
-                kpis["total_skus"] = int(pres["rows"][0].get("cnt") or 0)
+            return int(pres["rows"][0].get("cnt") or 0) if pres["rows"] else 0
         except Exception as exc:
             logger.warning("SKU count query failed: %s", exc)
+            return 0
 
-    # --- Inventory Health ---
-    if inv_table:
+    def fetch_inventory_health() -> dict[str, Any]:
+        if not inv_table:
+            return inventory_health
         icols = aws_client.get_table_columns(inv_table)
         stock_col = _pick_col(
             icols,
@@ -308,32 +309,57 @@ def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
             ],
         )
         reorder_col = _pick_col(icols, ["reorder_level", "reorder_point", "min_stock", "safety_stock"])
-        if stock_col:
-            sq = quote_ident(stock_col)
-            rq = quote_ident(reorder_col) if reorder_col else "15"
-            try:
-                ih_sql = f"""
-                    SELECT
-                        SUM(CASE WHEN COALESCE({sq}, 0) <= 0 THEN 1 ELSE 0 END) AS out_of_stock,
-                        SUM(CASE WHEN COALESCE({sq}, 0) > 0 AND COALESCE({sq}, 0) <= {rq} THEN 1 ELSE 0 END) AS low_stock,
-                        SUM(CASE WHEN COALESCE({sq}, 0) > {rq} THEN 1 ELSE 0 END) AS in_stock,
-                        COALESCE(SUM({sq}), 0) AS total_units
-                    FROM {schema_q}.{quote_ident(inv_table)}
-                """
-                ires = aws_client.execute_query(ih_sql)
-                if ires["rows"]:
-                    r = ires["rows"][0]
-                    inventory_health = {
-                        "in_stock": int(r.get("in_stock") or 0),
-                        "low_stock": int(r.get("low_stock") or 0),
-                        "out_of_stock": int(r.get("out_of_stock") or 0),
-                        "total_units_on_hand": int(r.get("total_units") or 0),
-                        "table_present": True,
-                    }
-                    kpis["low_stock_count"] = inventory_health["low_stock"]
-                    kpis["out_of_stock_count"] = inventory_health["out_of_stock"]
-            except Exception as exc:
-                logger.warning("Inventory health query failed: %s", exc)
+        if not stock_col:
+            return inventory_health
+        sq = quote_ident(stock_col)
+        rq = quote_ident(reorder_col) if reorder_col else "15"
+        try:
+            ih_sql = f"""
+                SELECT
+                    SUM(CASE WHEN COALESCE({sq}, 0) <= 0 THEN 1 ELSE 0 END) AS out_of_stock,
+                    SUM(CASE WHEN COALESCE({sq}, 0) > 0 AND COALESCE({sq}, 0) <= {rq} THEN 1 ELSE 0 END) AS low_stock,
+                    SUM(CASE WHEN COALESCE({sq}, 0) > {rq} THEN 1 ELSE 0 END) AS in_stock,
+                    COALESCE(SUM({sq}), 0) AS total_units
+                FROM {schema_q}.{quote_ident(inv_table)}
+            """
+            ires = aws_client.execute_query(ih_sql)
+            if ires["rows"]:
+                r = ires["rows"][0]
+                return {
+                    "in_stock": int(r.get("in_stock") or 0),
+                    "low_stock": int(r.get("low_stock") or 0),
+                    "out_of_stock": int(r.get("out_of_stock") or 0),
+                    "total_units_on_hand": int(r.get("total_units") or 0),
+                    "table_present": True,
+                }
+        except Exception as exc:
+            logger.warning("Inventory health query failed: %s", exc)
+        return inventory_health
+
+    # Run all 6 independent warehouse queries concurrently on Redshift Data API.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_sales = pool.submit(fetch_sales_kpis)
+        f_cat = pool.submit(fetch_category_sales)
+        f_trend = pool.submit(fetch_daily_trend)
+        f_cust = pool.submit(fetch_customer_count)
+        f_sku = pool.submit(fetch_sku_count)
+        f_inv = pool.submit(fetch_inventory_health)
+
+        sales_row = f_sales.result()
+        category_sales = f_cat.result()
+        daily_trend = f_trend.result()
+        total_customers = f_cust.result()
+        total_skus = f_sku.result()
+        inventory_health = f_inv.result()
+
+    if sales_row:
+        kpis["batch_revenue"] = round(float(sales_row.get("batch_revenue") or 0), 2)
+        kpis["total_orders"] = int(sales_row.get("total_orders") or 0)
+        kpis["units_sold"] = int(sales_row.get("units_sold") or 0)
+    kpis["total_customers"] = total_customers
+    kpis["total_skus"] = total_skus
+    kpis["low_stock_count"] = inventory_health["low_stock"]
+    kpis["out_of_stock_count"] = inventory_health["out_of_stock"]
 
     payload = {
         "kpis": kpis,
@@ -361,6 +387,7 @@ def get_inventory(
     refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Searchable, filterable, paginated inventory view with 5-minute TTL caching."""
+    req_start = time.perf_counter()
     cache_key = (
         (search or "").strip().lower(),
         (status or "ALL").upper(),
@@ -370,6 +397,7 @@ def get_inventory(
     if not refresh:
         cached = _cache_get(_inventory_cache, cache_key)
         if cached is not None:
+            logger.info("GET /api/batch/inventory served from cache in %d ms", int((time.perf_counter() - req_start) * 1000))
             return {**cached, "cached": True}
 
     settings = get_settings()
@@ -478,34 +506,33 @@ def get_inventory(
     where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
     offset = (page - 1) * page_size
 
-    summary_res = aws_client.execute_query(
-        f"""
+    summary_sql = f"""
         {base_cte}
         SELECT
             SUM(CASE WHEN stock_status = 'IN_STOCK' THEN 1 ELSE 0 END) AS in_stock,
             SUM(CASE WHEN stock_status = 'LOW_STOCK' THEN 1 ELSE 0 END) AS low_stock,
             SUM(CASE WHEN stock_status = 'OUT_OF_STOCK' THEN 1 ELSE 0 END) AS out_of_stock
         FROM inv
-        """
-    )
-    sr = summary_res["rows"][0] if summary_res["rows"] else {}
-
-    count_res = aws_client.execute_query(
-        f"{base_cte} SELECT COUNT(*) AS cnt FROM inv{where_sql}",
-        parameters=params or None,
-    )
-    total = int(count_res["rows"][0]["cnt"]) if count_res["rows"] else 0
-
-    data_res = aws_client.execute_query(
-        f"""
+    """
+    count_sql = f"{base_cte} SELECT COUNT(*) AS cnt FROM inv{where_sql}"
+    data_sql = f"""
         {base_cte}
         SELECT * FROM inv
         {where_sql}
         ORDER BY stock_qty ASC, product_name ASC
         LIMIT {int(page_size)} OFFSET {int(offset)}
-        """,
-        parameters=params or None,
-    )
+    """
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_summary = pool.submit(aws_client.execute_query, summary_sql)
+        f_count = pool.submit(aws_client.execute_query, count_sql, params or None)
+        f_data = pool.submit(aws_client.execute_query, data_sql, params or None)
+        summary_res = f_summary.result()
+        count_res = f_count.result()
+        data_res = f_data.result()
+
+    sr = summary_res["rows"][0] if summary_res["rows"] else {}
+    total = int(count_res["rows"][0]["cnt"]) if count_res["rows"] else 0
 
     result = {
         "table_present": True,
@@ -521,6 +548,7 @@ def get_inventory(
         },
     }
     _cache_set(_inventory_cache, cache_key, result)
+    logger.info("GET /api/batch/inventory completed in %d ms (cached=False, total=%d)", int((time.perf_counter() - req_start) * 1000), total)
     return {**result, "cached": False}
 
 
@@ -533,7 +561,8 @@ def get_sales_history(
     page_size: int = Query(default=25, ge=1, le=200),
     refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
-    """Unified searchable sales history with 5-minute TTL caching."""
+    """Unified searchable sales history with parallel queries and 5-minute TTL caching."""
+    req_start = time.perf_counter()
     normalized_source = source.lower().strip()
     cache_key = (
         normalized_source,
@@ -545,6 +574,7 @@ def get_sales_history(
     if not refresh:
         cached = _cache_get(_sales_history_cache, cache_key)
         if cached is not None:
+            logger.info("GET /api/batch/sales-history served from cache in %d ms", int((time.perf_counter() - req_start) * 1000))
             return {**cached, "cached": True}
 
     settings = get_settings()
@@ -552,7 +582,7 @@ def get_sales_history(
     offset = (page - 1) * page_size
 
     if normalized_source == "stream":
-        table = aws_client.find_existing_table(["pos_bills"])
+        table = aws_client.find_existing_table(["pos_bills"], force_refresh=refresh)
         if not table:
             return {
                 "table_present": False,
@@ -574,14 +604,8 @@ def get_sales_history(
             params.append(param_str("q", f"%{search.strip().lower()}%"))
         where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
 
-        count_res = aws_client.execute_query(
-            f"SELECT COUNT(*) AS cnt FROM {schema_q}.{quote_ident(table)}{where_sql}",
-            parameters=params or None,
-        )
-        total = int(count_res["rows"][0]["cnt"]) if count_res["rows"] else 0
-
-        res = aws_client.execute_query(
-            f"""
+        count_sql = f"SELECT COUNT(*) AS cnt FROM {schema_q}.{quote_ident(table)}{where_sql}"
+        data_sql = f"""
             SELECT
                 bill_id,
                 bill_ts,
@@ -596,9 +620,14 @@ def get_sales_history(
             {where_sql}
             ORDER BY bill_ts DESC
             LIMIT {int(page_size)} OFFSET {int(offset)}
-            """,
-            parameters=params or None,
-        )
+        """
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_count = pool.submit(aws_client.execute_query, count_sql, params or None)
+            f_data = pool.submit(aws_client.execute_query, data_sql, params or None)
+            count_res = f_count.result()
+            res = f_data.result()
+
+        total = int(count_res["rows"][0]["cnt"]) if count_res["rows"] else 0
         stream_res = {
             "table_present": True,
             "table_used": table,
@@ -610,11 +639,13 @@ def get_sales_history(
             "page_size": page_size,
         }
         _cache_set(_sales_history_cache, cache_key, stream_res)
+        logger.info("GET /api/batch/sales-history (stream) completed in %d ms (total=%d)", int((time.perf_counter() - req_start) * 1000), total)
         return {**stream_res, "cached": False}
 
     # Batch warehouse fact_sales
     table = aws_client.find_existing_table(
-        ["fact_sales", "gold_fact_sales", "sales_fact", "gold_sales"]
+        ["fact_sales", "gold_fact_sales", "sales_fact", "gold_sales"],
+        force_refresh=refresh,
     )
     if not table:
         return {
@@ -650,22 +681,21 @@ def get_sales_history(
     where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
     order_sql = f" ORDER BY {quote_ident(order_col)} DESC" if order_col else ""
 
-    count_res = aws_client.execute_query(
-        f"SELECT COUNT(*) AS cnt FROM {schema_q}.{quote_ident(table)}{where_sql}",
-        parameters=params or None,
-    )
-    total = int(count_res["rows"][0]["cnt"]) if count_res["rows"] else 0
-
-    res = aws_client.execute_query(
-        f"""
+    count_sql = f"SELECT COUNT(*) AS cnt FROM {schema_q}.{quote_ident(table)}{where_sql}"
+    data_sql = f"""
         SELECT * FROM {schema_q}.{quote_ident(table)}
         {where_sql}
         {order_sql}
         LIMIT {int(page_size)} OFFSET {int(offset)}
-        """,
-        parameters=params or None,
-    )
+    """
 
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_count = pool.submit(aws_client.execute_query, count_sql, params or None)
+        f_data = pool.submit(aws_client.execute_query, data_sql, params or None)
+        count_res = f_count.result()
+        res = f_data.result()
+
+    total = int(count_res["rows"][0]["cnt"]) if count_res["rows"] else 0
     batch_res = {
         "table_present": True,
         "table_used": table,
@@ -677,4 +707,5 @@ def get_sales_history(
         "page_size": page_size,
     }
     _cache_set(_sales_history_cache, cache_key, batch_res)
+    logger.info("GET /api/batch/sales-history (batch) completed in %d ms (total=%d)", int((time.perf_counter() - req_start) * 1000), total)
     return {**batch_res, "cached": False}

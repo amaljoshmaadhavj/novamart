@@ -154,7 +154,7 @@ class NovaMartAWSClient:
         except Exception as exc:
             raise self._wrap_aws_error(exc, "redshift-data") from exc
 
-        poll_interval = 0.2
+        poll_interval = 0.25
         deadline = time.monotonic() + timeout_seconds
         status_info: dict[str, Any] = {}
 
@@ -176,7 +176,6 @@ class NovaMartAWSClient:
                     status_code=400,
                 )
             time.sleep(poll_interval)
-            poll_interval = min(poll_interval * 1.15, 0.35)
         else:
             try:
                 client.cancel_statement(Id=statement_id)
@@ -228,11 +227,20 @@ class NovaMartAWSClient:
                     break
 
         elapsed_ms = int((time.perf_counter() - started) * 1000)
+        row_count = total_rows if total_rows >= len(rows) else len(rows)
+        sql_preview = " ".join(sql.split())[:90]
+        logger.info(
+            "Redshift query completed in %d ms (rows=%d, stmt=%s, sql=%s)",
+            elapsed_ms,
+            row_count,
+            statement_id,
+            sql_preview,
+        )
         return {
             "statement_id": statement_id,
             "columns": columns,
             "rows": rows,
-            "row_count": total_rows if total_rows >= len(rows) else len(rows),
+            "row_count": row_count,
             "execution_time_ms": elapsed_ms,
         }
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -312,7 +313,7 @@ async def run_ai_analytics_chat(question: str, mode: str = "all") -> dict[str, A
     # Use cached schema metadata so the LLM writes valid Redshift column/table names.
     schema_warning: str | None = None
     try:
-        tables = aws_client.get_schema_metadata(force_refresh=False)
+        tables = await asyncio.to_thread(aws_client.get_schema_metadata, False)
     except Exception as exc:
         logger.warning("Could not fetch live Redshift schema for AI chat: %s", exc)
         tables = {}
@@ -349,8 +350,8 @@ Available tables in schema `{settings.redshift_schema}` (mode={normalized_mode})
 
     generated_sql = validate_read_only_sql(sql_resp["content"])
 
-    # Execute the validated read-only SQL via Redshift Data API
-    query_result = aws_client.execute_query(generated_sql, timeout_seconds=45.0, max_rows=50)
+    # Execute the validated read-only SQL via Redshift Data API without blocking the event loop
+    query_result = await asyncio.to_thread(aws_client.execute_query, generated_sql, None, 45.0, 50)
 
     preview_rows = query_result["rows"][:25]
     summary_payload = {
