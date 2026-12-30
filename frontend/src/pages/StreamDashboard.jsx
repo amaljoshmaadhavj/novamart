@@ -31,6 +31,7 @@ import {
   YAxis,
 } from 'recharts'
 import { api, exportToCSV, formatDateTime, formatINR, formatNumber } from '../api'
+import ReceiptModal from '../components/ReceiptModal'
 
 const PAYMENT_COLORS = {
   UPI: '#F97316',
@@ -56,7 +57,7 @@ function PaymentBadge({ mode }) {
   )
 }
 
-function BillDetailModal({ billId, onClose }) {
+function TransactionReceiptModal({ billId, onClose }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -72,7 +73,7 @@ function BillDetailModal({ billId, onClose }) {
         if (!cancelled) setData(res)
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || 'Could not load bill details.')
+        if (!cancelled) setError(err.message || 'Could not load invoice details.')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -85,116 +86,15 @@ function BillDetailModal({ billId, onClose }) {
   if (!billId) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 backdrop-blur-[2px] p-4">
-      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5E7EB] bg-[#F9FAFB]">
-        <div>
-          <h3 className="text-sm font-bold text-[#111827]">Transaction Details</h3>
-          <p className="font-mono text-[11px] text-[#6B7280]">{billId}</p>
-        </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#E5E7EB]/60 hover:text-[#111827]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-5">
-          {loading ? (
-            <div className="flex items-center justify-center py-12 text-xs text-[#6B7280] gap-2">
-              <Loader2 className="h-4 w-4 animate-spin text-[#F97316]" />
-              Querying Redshift Data API...
-            </div>
-          ) : error ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700">
-              {error}
-            </div>
-          ) : data?.bill ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
-                <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
-                  <p className="text-[10px] font-semibold uppercase text-[#6B7280]">Timestamp</p>
-                  <p className="mt-1 font-semibold text-[#111827] tabular-nums">
-                    {formatDateTime(data.bill.bill_ts)}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
-                  <p className="text-[10px] font-semibold uppercase text-[#6B7280]">Payment</p>
-                  <div className="mt-1">
-                    <PaymentBadge mode={data.bill.payment_mode} />
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
-                  <p className="text-[10px] font-semibold uppercase text-[#6B7280]">Total GST</p>
-                  <p className="mt-1 font-bold text-[#111827] tabular-nums">
-                    {formatINR(data.bill.total_gst)}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-[#FED7AA] bg-[#FFF7ED] p-3">
-                  <p className="text-[10px] font-semibold uppercase text-[#C2410C]">Grand Total</p>
-                  <p className="mt-1 font-extrabold text-[#F97316] tabular-nums">
-                    {formatINR(data.bill.grand_total)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="text-[11px] font-mono text-[#6B7280] bg-[#F9FAFB] rounded-lg px-3 py-2 border border-[#E5E7EB]">
-                event_id: <span className="text-[#111827]">{data.bill.event_id}</span>
-              </div>
-
-              <div className="rounded-xl border border-[#E5E7EB] overflow-hidden">
-                <table className="w-full text-[12px] divide-y divide-[#E5E7EB]">
-                  <thead className="bg-[#F9FAFB]">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-semibold text-[#374151]">#</th>
-                      <th className="px-3 py-2 text-left font-semibold text-[#374151]">Product</th>
-                      <th className="px-3 py-2 text-right font-semibold text-[#374151]">Qty</th>
-                      <th className="px-3 py-2 text-right font-semibold text-[#374151]">Unit Price</th>
-                      <th className="px-3 py-2 text-right font-semibold text-[#374151]">GST</th>
-                      <th className="px-3 py-2 text-right font-semibold text-[#374151]">Line Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F3F4F6]">
-                    {(data.items || []).map((item, idx) => (
-                      <tr key={idx}>
-                        <td className="px-3 py-2 text-[#6B7280] tabular-nums">{item.line_no}</td>
-                        <td className="px-3 py-2">
-                          <div className="font-semibold text-[#111827]">
-                            {item.product_name || `Product ${item.product_key}`}
-                          </div>
-                          {item.brand && (
-                            <div className="text-[10px] text-[#6B7280]">{item.brand}</div>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">{item.quantity}</td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          {formatINR(item.unit_price)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-[#6B7280]">
-                          {formatINR(item.gst_amount)} ({item.gst_rate_pct}%)
-                        </td>
-                        <td className="px-3 py-2 text-right font-bold tabular-nums">
-                          {formatINR(item.line_total)}
-                        </td>
-                      </tr>
-                    ))}
-                    {(!data.items || data.items.length === 0) && (
-                      <tr>
-                        <td colSpan={6} className="px-3 py-6 text-center text-[#6B7280]">
-                          No line items recorded in pos_bill_items for this bill.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </div>
+    <ReceiptModal
+      receipt={data ? { bill: data.bill, items: data.items } : null}
+      loading={loading}
+      error={error}
+      title="Completed Order Invoice"
+      subtitle={billId}
+      primaryCloseLabel="Close"
+      onClose={onClose}
+    />
   )
 }
 
@@ -536,7 +436,7 @@ export default function StreamDashboard({
           </div>
         </div>
 
-        <BillDetailModal billId={selectedBillId} onClose={() => setSelectedBillId(null)} />
+        <TransactionReceiptModal billId={selectedBillId} onClose={() => setSelectedBillId(null)} />
       </div>
     )
   }
@@ -842,7 +742,7 @@ export default function StreamDashboard({
         </div>
       </div>
 
-      <BillDetailModal billId={selectedBillId} onClose={() => setSelectedBillId(null)} />
+      <TransactionReceiptModal billId={selectedBillId} onClose={() => setSelectedBillId(null)} />
     </div>
   )
 }

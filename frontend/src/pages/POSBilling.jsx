@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
-  BookmarkCheck,
-  CheckCircle2,
+  Bookmark,
+  Clock,
   CreditCard,
   Loader2,
   Minus,
@@ -21,8 +21,44 @@ import {
   X,
 } from 'lucide-react'
 import { api, formatDateTime, formatINR } from '../api'
+import ReceiptModal from '../components/ReceiptModal'
 
-const DRAFT_STORAGE_KEY = 'novamart_pos_draft_v1'
+const DRAFTS_STORAGE_KEY = 'novamart_pos_drafts'
+
+function loadDrafts() {
+  try {
+    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function saveDraftsToStorage(drafts) {
+  try {
+    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(drafts))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getEffectiveStock(product, selectedStoreKey) {
+  if (!product) return { onHand: null, reorderLevel: null }
+  const byStore = product.stock_by_store
+  if (selectedStoreKey && byStore && Object.prototype.hasOwnProperty.call(byStore, String(selectedStoreKey))) {
+    const s = byStore[String(selectedStoreKey)]
+    return {
+      onHand: s?.on_hand !== undefined && s?.on_hand !== null ? Number(s.on_hand) : null,
+      reorderLevel: s?.reorder_level !== undefined && s?.reorder_level !== null ? Number(s.reorder_level) : 15,
+    }
+  }
+  return {
+    onHand: product.on_hand !== undefined && product.on_hand !== null ? Number(product.on_hand) : null,
+    reorderLevel: product.reorder_level !== undefined && product.reorder_level !== null ? Number(product.reorder_level) : 15,
+  }
+}
 
 function sortProductsAlphabetically(list) {
   return [...(list || [])].sort((a, b) =>
@@ -58,175 +94,102 @@ function getCategoryAccent(category) {
   return palette[hash]
 }
 
-function ReceiptModal({ receipt, autoPrint, onClose }) {
-  useEffect(() => {
-    if (receipt && autoPrint) {
-      const t = setTimeout(() => window.print(), 350)
-      return () => clearTimeout(t)
-    }
-    return undefined
-  }, [receipt, autoPrint])
-
-  if (!receipt) return null
-  const { bill, items, firehose } = receipt
+function DraftsModal({ open, drafts, onResume, onDelete, onClose }) {
+  if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 backdrop-blur-[2px] p-4">
-      <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-[#E5E7EB]">
-        {/* Modal Header (hidden in print) */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#E5E7EB] bg-[#F0FDF4] no-print">
-          <div className="flex items-center gap-2 text-[#16A34A]">
-            <CheckCircle2 className="h-5 w-5" />
-            <span className="text-sm font-bold">Bill Streamed to Firehose</span>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 backdrop-blur-[2px] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Saved Draft Orders"
+    >
+      <div className="w-full max-w-lg max-h-[82vh] flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] shrink-0">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF7ED] text-[#F97316]">
+              <Bookmark className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-[14px] font-bold text-[#111827] leading-tight">
+                Held Carts / Drafts
+              </h3>
+              <p className="text-[11px] text-[#6B7280] tabular-nums">
+                {drafts.length} saved {drafts.length === 1 ? 'draft' : 'drafts'} in browser
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-[#6B7280] hover:bg-white hover:text-[#111827]"
-            aria-label="Close receipt"
+            className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#E5E7EB]/60 hover:text-[#111827]"
+            aria-label="Close drafts"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Printable Tax Invoice */}
-        <div id="printable-receipt" className="p-5 text-[#111827]">
-          <div className="text-center pb-3 border-b border-dashed border-[#D1D5DB]">
-            <img
-              src="/logo.png"
-              alt="NovaMart"
-              className="mx-auto mb-1.5 h-12 w-12 object-contain"
-            />
-            <h3 className="text-base font-extrabold tracking-tight">NovaMart Retail Pvt. Ltd.</h3>
-            <p className="text-[11px] text-[#6B7280]">{bill.store_label}</p>
-            <p className="text-[10px] text-[#9CA3AF] mt-0.5">GST Tax Invoice • Real-Time POS</p>
-          </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 bg-[#F5F6F8]/60">
+          {drafts.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#D1D5DB] bg-white py-10 px-4 text-center">
+              <Bookmark className="mx-auto h-8 w-8 text-[#D1D5DB]" />
+              <p className="mt-2 text-xs font-semibold text-[#374151]">No saved drafts</p>
+              <p className="mt-0.5 text-[11px] text-[#9CA3AF]">
+                Click <strong>Save Draft</strong> while items are in the cart to hold a bill for later.
+              </p>
+            </div>
+          ) : (
+            drafts.map((draft) => (
+              <div
+                key={draft.id}
+                className="rounded-xl border border-[#E5E7EB] bg-white p-3.5 shadow-sm flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-bold text-[#111827] truncate">
+                      {draft.customerName || 'Walk-in Customer'}
+                    </span>
+                    <span className="rounded-full bg-[#FFF7ED] border border-[#FED7AA] px-2 py-0.5 text-[9px] font-bold text-[#C2410C]">
+                      {draft.paymentMode || 'UPI'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#6B7280] tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3" />
+                      {formatDateTime(draft.savedAt)}
+                    </span>
+                    <span>•</span>
+                    <span>
+                      {draft.lineCount ?? draft.cart?.length ?? 0} lines ({draft.itemCount ?? 0} units)
+                    </span>
+                  </div>
+                  <div className="text-[14px] font-extrabold text-[#F97316] tabular-nums">
+                    {formatINR(draft.grandTotal)}
+                  </div>
+                </div>
 
-          <div className="py-3 border-b border-dashed border-[#D1D5DB] text-[11px] space-y-1">
-            <div className="flex justify-between">
-              <span className="text-[#6B7280]">Bill ID</span>
-              <span className="font-mono font-semibold">{bill.bill_id}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#6B7280]">Timestamp (UTC)</span>
-              <span className="tabular-nums">{formatDateTime(bill.bill_ts)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#6B7280]">Customer</span>
-              <span className="font-medium">{bill.customer_name}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#6B7280]">Payment Mode</span>
-              <span className="inline-flex items-center rounded bg-[#FFF7ED] px-1.5 py-0.5 text-[10px] font-bold text-[#F97316]">
-                {bill.payment_mode}
-              </span>
-            </div>
-          </div>
-
-          {/* Itemized table */}
-          <div className="py-3 border-b border-dashed border-[#D1D5DB]">
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="text-[#6B7280] border-b border-[#F3F4F6]">
-                  <th className="text-left pb-1.5 font-semibold">Item</th>
-                  <th className="text-right pb-1.5 font-semibold">Qty</th>
-                  <th className="text-right pb-1.5 font-semibold">GST</th>
-                  <th className="text-right pb-1.5 font-semibold">Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F9FAFB]">
-                {items.map((item) => (
-                  <tr key={item.line_no}>
-                    <td className="py-1.5 pr-2">
-                      <div className="font-medium text-[#111827] leading-tight">
-                        {item.product_name}
-                      </div>
-                      <div className="text-[10px] text-[#6B7280] tabular-nums">
-                        {formatINR(item.unit_price)}
-                        {item.discount_pct > 0 ? ` • ${item.discount_pct}% off` : ''}
-                      </div>
-                    </td>
-                    <td className="py-1.5 text-right tabular-nums align-top">{item.quantity}</td>
-                    <td className="py-1.5 text-right tabular-nums text-[#6B7280] align-top">
-                      {item.gst_rate_pct}%
-                    </td>
-                    <td className="py-1.5 text-right font-semibold tabular-nums align-top">
-                      {formatINR(item.line_total)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Totals */}
-          <div className="py-3 space-y-1 text-[12px] tabular-nums border-b border-dashed border-[#D1D5DB]">
-            <div className="flex justify-between text-[#6B7280]">
-              <span>Subtotal</span>
-              <span>{formatINR(bill.subtotal)}</span>
-            </div>
-            <div className="flex justify-between text-[#16A34A]">
-              <span>Product Discount</span>
-              <span>- {formatINR(bill.total_discount)}</span>
-            </div>
-            <div className="flex justify-between text-[#6B7280]">
-              <span>Taxable Amount</span>
-              <span>{formatINR(bill.taxable_amount)}</span>
-            </div>
-            <div className="flex justify-between text-[#6B7280]">
-              <span>Total GST</span>
-              <span>{formatINR(bill.total_gst)}</span>
-            </div>
-            <div className="flex justify-between text-[#6B7280]">
-              <span>Round Off</span>
-              <span>{bill.round_off >= 0 ? '+' : ''}{formatINR(bill.round_off)}</span>
-            </div>
-            <div className="flex justify-between text-[16px] font-extrabold text-[#111827] pt-2 border-t border-[#E5E7EB]">
-              <span>Grand Total</span>
-              <span className="text-[#F97316]">{formatINR(bill.grand_total)}</span>
-            </div>
-          </div>
-
-          {/* Firehose Ingestion Confirmation */}
-          <div className="mt-3 rounded-xl bg-[#F9FAFB] border border-[#E5E7EB] p-3 text-[10px] space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[#374151]">Firehose Stream</span>
-              <span className="font-mono text-[#16A34A] font-semibold">
-                {firehose?.stream_name}
-              </span>
-            </div>
-            <div>
-              <span className="text-[#6B7280]">RecordId: </span>
-              <span className="font-mono text-[#111827] break-all">{firehose?.record_id}</span>
-            </div>
-            <div>
-              <span className="text-[#6B7280]">Event ID: </span>
-              <span className="font-mono text-[#6B7280] break-all">{bill.event_id}</span>
-            </div>
-          </div>
-
-          <p className="text-center text-[10px] text-[#9CA3AF] mt-3">
-            Thank you for shopping at NovaMart!
-          </p>
-        </div>
-
-        {/* Footer Buttons */}
-        <div className="flex gap-2.5 p-4 border-t border-[#E5E7EB] bg-[#F9FAFB] no-print">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#111827] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1F2937] transition-colors"
-          >
-            <Printer className="h-4 w-4" />
-            Print Receipt
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex-1 inline-flex items-center justify-center rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] transition-colors"
-          >
-            New Bill
-          </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onResume(draft)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#F97316] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#EA580C] transition-colors"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Resume
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDelete(draft.id)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#EF4444] hover:bg-red-50 hover:border-red-200 transition-colors"
+                    aria-label="Delete draft"
+                    title="Delete draft"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>
@@ -271,7 +234,8 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
   )
   const [paymentMode, setPaymentMode] = useState('UPI')
   const [draftSavedMsg, setDraftSavedMsg] = useState('')
-  const [hasDraft, setHasDraft] = useState(false)
+  const [drafts, setDrafts] = useState(() => loadDrafts())
+  const [draftsOpen, setDraftsOpen] = useState(false)
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
@@ -347,13 +311,9 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
     loadCatalogAndMeta(isManualRefresh)
   }, [loadCatalogAndMeta, refreshTick])
 
+  // Keep drafts synced across browser refreshes via localStorage (novamart_pos_drafts)
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(DRAFT_STORAGE_KEY)
-      setHasDraft(Boolean(saved))
-    } catch {
-      setHasDraft(false)
-    }
+    setDrafts(loadDrafts())
   }, [])
 
   const filteredProducts = useMemo(() => {
@@ -475,33 +435,51 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
   const handleSaveDraft = () => {
     if (cart.length === 0) return
-    try {
-      localStorage.setItem(
-        DRAFT_STORAGE_KEY,
-        JSON.stringify({ cart, storeKey, customerKey, paymentMode, savedAt: new Date().toISOString() }),
-      )
-      setHasDraft(true)
-      setDraftSavedMsg('Draft saved locally')
-      setTimeout(() => setDraftSavedMsg(''), 2200)
-    } catch {
-      setDraftSavedMsg('Could not save draft')
+    const selectedStoreObj = stores.find((s) => String(s.store_key) === String(storeKey))
+    const selectedCustObj = customers.find((c) => String(c.customer_key) === String(customerKey))
+    const newDraft = {
+      id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      savedAt: new Date().toISOString(),
+      cart: cart.map((item) => ({ ...item })),
+      storeKey: String(storeKey),
+      storeLabel: selectedStoreObj?.label || `Store #${storeKey}`,
+      customerKey: String(customerKey),
+      customerName: selectedCustObj?.label || 'Walk-in Customer',
+      paymentMode,
+      lineCount: cart.length,
+      itemCount: totals.itemCount,
+      grandTotal: totals.grandTotal,
     }
+    const nextDrafts = [newDraft, ...drafts]
+    setDrafts(nextDrafts)
+    saveDraftsToStorage(nextDrafts)
+    setCart([])
+    setSubmitError('')
+    setDraftSavedMsg(`Draft held (${nextDrafts.length} saved)`)
+    setTimeout(() => setDraftSavedMsg(''), 2500)
   }
 
-  const handleLoadDraft = () => {
-    try {
-      const raw = localStorage.getItem(DRAFT_STORAGE_KEY)
-      if (!raw) return
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed.cart)) setCart(parsed.cart)
-      if (parsed.storeKey) setStoreKey(String(parsed.storeKey))
-      if (parsed.customerKey) setCustomerKey(String(parsed.customerKey))
-      if (parsed.paymentMode) setPaymentMode(parsed.paymentMode)
-      setDraftSavedMsg('Draft restored')
-      setTimeout(() => setDraftSavedMsg(''), 2200)
-    } catch {
-      setDraftSavedMsg('Failed to restore draft')
+  const handleResumeDraft = (draft) => {
+    if (cart.length > 0 && !window.confirm('Replace the current active cart with this saved draft?')) {
+      return
     }
+    setCart(Array.isArray(draft.cart) ? draft.cart.map((item) => ({ ...item })) : [])
+    if (draft.storeKey !== undefined) setStoreKey(String(draft.storeKey))
+    if (draft.customerKey !== undefined) setCustomerKey(String(draft.customerKey))
+    if (draft.paymentMode) setPaymentMode(draft.paymentMode)
+    const remaining = drafts.filter((d) => d.id !== draft.id)
+    setDrafts(remaining)
+    saveDraftsToStorage(remaining)
+    setDraftsOpen(false)
+    setSubmitError('')
+    setDraftSavedMsg('Draft resumed')
+    setTimeout(() => setDraftSavedMsg(''), 2200)
+  }
+
+  const handleDeleteDraft = (draftId) => {
+    const remaining = drafts.filter((d) => d.id !== draftId)
+    setDrafts(remaining)
+    saveDraftsToStorage(remaining)
   }
 
   const handleCheckout = async (shouldPrint) => {
@@ -532,12 +510,6 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
       const res = await api.submitBill(payload)
       setReceipt(res)
       setCart([])
-      try {
-        localStorage.removeItem(DRAFT_STORAGE_KEY)
-        setHasDraft(false)
-      } catch {
-        // ignore storage error
-      }
     } catch (err) {
       setSubmitError(err.message || 'Failed to stream bill to Amazon Data Firehose.')
     } finally {
@@ -707,11 +679,19 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               {filteredProducts.map((product) => {
                 const qtyInCart = cartQtyByKey[String(product.product_key)] || 0
                 const hasMrpSavings = product.mrp > product.unit_price
+                const { onHand, reorderLevel } = getEffectiveStock(product, storeKey)
+                const isOutOfStock = onHand !== null && onHand <= 0
+                const isLowStock = onHand !== null && onHand > 0 && onHand <= (reorderLevel ?? 15)
+
                 return (
                   <div
                     key={product.product_key}
-                    className={`group relative flex flex-col justify-between rounded-2xl border bg-white p-3.5 shadow-card transition-all hover:shadow-md hover:border-[#F97316]/50 ${
-                      qtyInCart > 0 ? 'border-[#F97316] ring-1 ring-[#F97316]/20' : 'border-[#E5E7EB]'
+                    className={`group relative flex flex-col justify-between rounded-2xl border bg-white p-3.5 shadow-card transition-all ${
+                      isOutOfStock
+                        ? 'opacity-70 border-red-200 bg-[#FAFAFA]'
+                        : qtyInCart > 0
+                          ? 'border-[#F97316] ring-1 ring-[#F97316]/20 hover:shadow-md'
+                          : 'border-[#E5E7EB] hover:shadow-md hover:border-[#F97316]/50'
                     }`}
                   >
                     <div>
@@ -728,7 +708,23 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
                         </span>
                       </div>
 
-                      <h4 className="mt-2.5 text-[13px] font-bold text-[#111827] leading-snug line-clamp-2 min-h-[36px]">
+                      {(isOutOfStock || isLowStock) && (
+                        <div className="mt-2">
+                          {isOutOfStock ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-50 border border-red-200 px-2 py-0.5 text-[10px] font-bold text-[#EF4444]">
+                              <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
+                              Out of Stock
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-700 tabular-nums">
+                              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                              Low • {onHand} left
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <h4 className="mt-2 text-[13px] font-bold text-[#111827] leading-snug line-clamp-2 min-h-[36px]">
                         {product.product_name}
                       </h4>
 
@@ -740,7 +736,11 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
                     <div className="mt-3 pt-2.5 border-t border-[#F3F4F6] flex items-end justify-between gap-2">
                       <div>
-                        <div className="text-[16px] font-extrabold text-[#F97316] tabular-nums leading-tight">
+                        <div
+                          className={`text-[16px] font-extrabold tabular-nums leading-tight ${
+                            isOutOfStock ? 'text-[#9CA3AF]' : 'text-[#F97316]'
+                          }`}
+                        >
                           {formatINR(product.unit_price)}
                         </div>
                         <div className="text-[10px] text-[#9CA3AF] tabular-nums leading-tight mt-0.5">
@@ -754,9 +754,19 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
                       <button
                         type="button"
+                        disabled={isOutOfStock}
                         onClick={() => addToCart(product)}
-                        className="relative flex h-9 w-9 items-center justify-center rounded-full bg-[#F97316] text-white shadow-sm hover:bg-[#EA580C] active:scale-95 transition-all shrink-0"
-                        aria-label={`Add ${product.product_name} to bill`}
+                        title={isOutOfStock ? 'Out of stock' : `Add ${product.product_name} to bill`}
+                        className={`relative flex h-9 w-9 items-center justify-center rounded-full shadow-sm transition-all shrink-0 ${
+                          isOutOfStock
+                            ? 'bg-[#E5E7EB] text-[#9CA3AF] cursor-not-allowed'
+                            : 'bg-[#F97316] text-white hover:bg-[#EA580C] active:scale-95'
+                        }`}
+                        aria-label={
+                          isOutOfStock
+                            ? `${product.product_name} is out of stock`
+                            : `Add ${product.product_name} to bill`
+                        }
                       >
                         <Plus className="h-4 w-4 stroke-[2.5]" />
                         {qtyInCart > 0 && (
@@ -790,16 +800,18 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            {hasDraft && cart.length === 0 && (
-              <button
-                type="button"
-                onClick={handleLoadDraft}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB] px-2.5 py-1 text-[11px] font-semibold text-[#374151] hover:bg-[#F3F4F6]"
-              >
-                <BookmarkCheck className="h-3.5 w-3.5 text-[#F97316]" />
-                Restore
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setDraftsOpen(true)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                drafts.length > 0
+                  ? 'bg-[#FFF7ED] border-[#FED7AA] text-[#F97316] hover:bg-[#FFEDD5]'
+                  : 'bg-[#F9FAFB] border-[#E5E7EB] text-[#6B7280] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              <Bookmark className="h-3 w-3" />
+              Drafts ({drafts.length})
+            </button>
             {cart.length > 0 && (
               <button
                 type="button"
@@ -1057,10 +1069,22 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
         </div>
       </aside>
 
-      {/* Receipt Modal */}
+      {/* Held Carts / Drafts Modal */}
+      <DraftsModal
+        open={draftsOpen}
+        drafts={drafts}
+        onResume={handleResumeDraft}
+        onDelete={handleDeleteDraft}
+        onClose={() => setDraftsOpen(false)}
+      />
+
+      {/* Reusable Thermal GST Receipt Modal */}
       <ReceiptModal
         receipt={receipt}
         autoPrint={autoPrint}
+        title="Bill Streamed to Firehose"
+        subtitle="Instant GST invoice & order confirmation"
+        primaryCloseLabel="New Bill"
         onClose={() => {
           setReceipt(null)
           setAutoPrint(false)

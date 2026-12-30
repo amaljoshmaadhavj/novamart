@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
@@ -92,6 +93,116 @@ def _normalize_product_row(row: dict[str, Any], cmap: dict[str, str | None]) -> 
     }
 
 
+def _load_inventory_stock_map(schema_q: str) -> dict[str, dict[str, Any]]:
+    """
+    Fetch latest snapshot stock levels from novamart.gold_fact_inventory grouped by product_key
+    (plus per-store breakdown so switching stores on POS updates badges instantaneously).
+    Returns {} gracefully if the table is missing or unreadable.
+    """
+    inv_table = aws_client.find_existing_table(
+        ["gold_fact_inventory", "fact_inventory", "inventory_fact", "gold_inventory"]
+    )
+    if not inv_table:
+        return {}
+
+    icols = aws_client.get_table_columns(inv_table)
+    pk_col = _pick_col(icols, ["product_key", "product_id", "sku"])
+    sk_col = _pick_col(icols, ["store_key", "store_id", "warehouse_id"])
+    stock_col = _pick_col(
+        icols,
+        [
+            "stock_on_hand",
+            "closing_stock",
+            "stock_qty",
+            "on_hand_qty",
+            "quantity_on_hand",
+            "qty_on_hand",
+            "stock",
+            "quantity",
+        ],
+    )
+    reorder_col = _pick_col(icols, ["reorder_level", "reorder_point", "min_stock", "safety_stock"])
+    snap_col = _pick_col(icols, ["snapshot_date_key", "snapshot_date", "as_of_date", "date_key"])
+
+    if not pk_col or not stock_col:
+        return {}
+
+    pk_q = quote_ident(pk_col)
+    sk_expr = f"CAST({quote_ident(sk_col)} AS VARCHAR)" if sk_col else "'all'"
+    stock_q = quote_ident(stock_col)
+    reorder_expr = f"COALESCE(MAX({quote_ident(reorder_col)}), 15)" if reorder_col else "15"
+    inv_q = quote_ident(inv_table)
+
+    if snap_col:
+        snap_q = quote_ident(snap_col)
+        # Use ROW_NUMBER per (product_key, store_key) so each product gets its own latest snapshot
+        # even when different products/stores were snapshotted on different dates.
+        partition_expr = (
+            f"CAST({pk_q} AS VARCHAR), {sk_expr}"
+            if sk_col
+            else f"CAST({pk_q} AS VARCHAR)"
+        )
+        sql = f"""
+            WITH ranked AS (
+                SELECT
+                    CAST({pk_q} AS VARCHAR) AS product_key,
+                    {sk_expr} AS store_key,
+                    COALESCE({stock_q}, 0) AS on_hand,
+                    {f'COALESCE({quote_ident(reorder_col)}, 15)' if reorder_col else '15'} AS reorder_level,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY {partition_expr}
+                        ORDER BY {snap_q} DESC
+                    ) AS rn
+                FROM {schema_q}.{inv_q}
+            )
+            SELECT product_key, store_key, on_hand, reorder_level
+            FROM ranked
+            WHERE rn = 1
+        """
+    else:
+        sql = f"""
+            SELECT
+                CAST({pk_q} AS VARCHAR) AS product_key,
+                {sk_expr} AS store_key,
+                COALESCE(SUM({stock_q}), 0) AS on_hand,
+                {reorder_expr} AS reorder_level
+            FROM {schema_q}.{inv_q}
+            GROUP BY CAST({pk_q} AS VARCHAR), {sk_expr}
+        """
+
+    try:
+        res = aws_client.execute_query(sql)
+    except Exception as exc:
+        logger.warning("Could not load POS stock levels from %s: %s", inv_table, exc)
+        return {}
+
+    by_product: dict[str, dict[str, Any]] = {}
+    for row in res["rows"]:
+        pkey = str(row.get("product_key") or "")
+        if not pkey:
+            continue
+        skey = str(row.get("store_key") or "all")
+        on_hand = int(round(float(row.get("on_hand") or 0)))
+        reorder = int(round(float(row.get("reorder_level") or 15)))
+
+        entry = by_product.setdefault(
+            pkey,
+            {
+                "on_hand": 0,
+                "reorder_level": reorder,
+                "stock_by_store": {},
+            },
+        )
+        entry["on_hand"] += on_hand
+        entry["reorder_level"] = max(entry["reorder_level"], reorder)
+        entry["stock_by_store"][skey] = {
+            "on_hand": on_hand,
+            "reorder_level": reorder,
+        }
+
+    return by_product
+
+
 def _load_products(force_refresh: bool = False) -> tuple[list[dict[str, Any]], bool, str]:
     settings = get_settings()
     now = time.monotonic()
@@ -103,7 +214,7 @@ def _load_products(force_refresh: bool = False) -> tuple[list[dict[str, Any]], b
         ):
             return _product_cache["items"], True, _product_cache["table_used"] or "gold_dim_product"
 
-    # Coalesce concurrent cold product requests into a single Redshift query.
+    # Coalesce concurrent cold product requests into a single Redshift fetch.
     with _product_fetch_lock:
         now = time.monotonic()
         with _cache_lock:
@@ -156,8 +267,27 @@ def _load_products(force_refresh: bool = False) -> tuple[list[dict[str, Any]], b
         order_clause = f" ORDER BY {quote_ident(order_col)}" if order_col else ""
 
         sql = f"SELECT {select_expr} FROM {schema_q}.{table_q}{order_clause} LIMIT 500"
-        res = aws_client.execute_query(sql)
-        items = [_normalize_product_row(row, cmap) for row in res["rows"]]
+
+        # Fetch product catalog and latest inventory snapshot concurrently.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_products = pool.submit(aws_client.execute_query, sql)
+            f_stock = pool.submit(_load_inventory_stock_map, schema_q)
+            res = f_products.result()
+            stock_map = f_stock.result()
+
+        items: list[dict[str, Any]] = []
+        for row in res["rows"]:
+            item = _normalize_product_row(row, cmap)
+            stock_info = stock_map.get(str(item["product_key"]))
+            if stock_info is not None:
+                item["on_hand"] = stock_info["on_hand"]
+                item["reorder_level"] = stock_info["reorder_level"]
+                item["stock_by_store"] = stock_info["stock_by_store"]
+            else:
+                item["on_hand"] = None
+                item["reorder_level"] = None
+                item["stock_by_store"] = {}
+            items.append(item)
 
         with _cache_lock:
             _product_cache["items"] = items

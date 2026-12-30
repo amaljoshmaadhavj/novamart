@@ -47,8 +47,20 @@
   scrollbar-width: none;
 }
 
-/* Clean printable receipt styling */
+/* Clean 80mm thermal printable receipt styling */
 @media print {
+  @page {
+    size: 80mm auto;
+    margin: 4mm;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
   body * {
     visibility: hidden;
   }
@@ -58,15 +70,16 @@
   }
   #printable-receipt {
     position: fixed;
-    left: 0;
+    left: 50%;
+    transform: translateX(-50%);
     top: 0;
     width: 100%;
-    max-width: 420px;
-    margin: 0 auto;
-    padding: 20px;
+    max-width: 80mm;
+    padding: 8px 10px;
     background: #ffffff !important;
     box-shadow: none !important;
     border: none !important;
+    color: #000000 !important;
   }
   .no-print {
     display: none !important;
