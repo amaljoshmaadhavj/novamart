@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -7,9 +7,11 @@ import {
   ChevronRight,
   Download,
   Eye,
+  FileBarChart2,
   IndianRupee,
   Loader2,
   Percent,
+  Printer,
   ReceiptText,
   RefreshCw,
   Search,
@@ -54,6 +56,258 @@ function PaymentBadge({ mode }) {
     <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${cls}`}>
       {m}
     </span>
+  )
+}
+
+function round2(n) {
+  return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100
+}
+
+function buildZReportData(view, dashboard, billsData) {
+  const now = new Date()
+  const isoDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate(),
+  ).padStart(2, '0')}`
+
+  const sourceBills =
+    view === 'bills'
+      ? billsData?.bills || []
+      : dashboard?.recent_bills || []
+
+  const payMap = {
+    CASH: { mode: 'CASH', label: 'Cash', bill_count: 0, amount: 0 },
+    UPI: { mode: 'UPI', label: 'UPI', bill_count: 0, amount: 0 },
+    CARD: { mode: 'CARD', label: 'Card', bill_count: 0, amount: 0 },
+  }
+
+  let totalBills = 0
+  let netSales = 0
+  let totalDiscount = 0
+  let totalGst = 0
+  let scopeNote = ''
+
+  if (view === 'overview' && dashboard?.kpis) {
+    // Use full overview aggregates already loaded in memory/sessionStorage (zero extra Redshift call).
+    totalBills = Number(dashboard.kpis.total_bills || 0)
+    netSales = round2(dashboard.kpis.live_revenue || 0)
+    totalGst = round2(dashboard.kpis.total_gst || 0)
+    totalDiscount = round2(
+      sourceBills.reduce((acc, b) => acc + Number(b.total_discount || 0), 0),
+    )
+    ;(dashboard.payment_breakdown || []).forEach((p) => {
+      const key = String(p.payment_mode || '').toUpperCase()
+      if (payMap[key]) {
+        payMap[key].bill_count += Number(p.bill_count || 0)
+        payMap[key].amount = round2(payMap[key].amount + Number(p.revenue || 0))
+      }
+    })
+    scopeNote = `Aggregated from loaded Live Overview data (${sourceBills.length} recent bills for discount total)`
+  } else {
+    // Compute directly from already-loaded Recent Transactions rows.
+    totalBills = sourceBills.length
+    sourceBills.forEach((b) => {
+      netSales = round2(netSales + Number(b.grand_total || 0))
+      totalDiscount = round2(totalDiscount + Number(b.total_discount || 0))
+      totalGst = round2(totalGst + Number(b.total_gst || 0))
+      const key = String(b.payment_mode || '').toUpperCase()
+      if (payMap[key]) {
+        payMap[key].bill_count += 1
+        payMap[key].amount = round2(payMap[key].amount + Number(b.grand_total || 0))
+      }
+    })
+    scopeNote = `Computed from ${sourceBills.length} currently loaded transactions (no extra query)`
+  }
+
+  const grossSales = round2(netSales + totalDiscount)
+  const cgst = round2(totalGst / 2)
+  const sgst = round2(totalGst - cgst)
+
+  return {
+    isoDate,
+    generatedAt: now.toISOString(),
+    scopeNote,
+    totalBills,
+    grossSales,
+    totalDiscount,
+    netSales,
+    totalGst,
+    cgst,
+    sgst,
+    payments: [payMap.CASH, payMap.UPI, payMap.CARD],
+  }
+}
+
+function ZReportModal({ open, report, onClose }) {
+  if (!open || !report) return null
+
+  const handleExportCsv = () => {
+    const rows = [
+      { Metric: 'Report Date', Value: report.isoDate },
+      { Metric: 'Generated At', Value: formatDateTime(report.generatedAt) },
+      { Metric: 'Total Bills', Value: report.totalBills },
+      { Metric: 'Gross Sales (INR)', Value: report.grossSales.toFixed(2) },
+      { Metric: 'Total Product Discount (INR)', Value: report.totalDiscount.toFixed(2) },
+      { Metric: 'Net Sales (INR)', Value: report.netSales.toFixed(2) },
+      ...report.payments.map((p) => ({
+        Metric: `Payment - ${p.label} (${p.bill_count} bills)`,
+        Value: p.amount.toFixed(2),
+      })),
+      { Metric: 'Total GST (INR)', Value: report.totalGst.toFixed(2) },
+      { Metric: 'CGST 50% (INR)', Value: report.cgst.toFixed(2) },
+      { Metric: 'SGST 50% (INR)', Value: report.sgst.toFixed(2) },
+    ]
+    exportToCSV(`novamart-z-report-${report.isoDate}.csv`, rows, ['Metric', 'Value'])
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/55 backdrop-blur-[2px] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Daily Closing Z-Report"
+    >
+      <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] shrink-0 no-print">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#111827] text-white">
+              <FileBarChart2 className="h-4 w-4 text-[#F97316]" />
+            </div>
+            <div>
+              <h3 className="text-[14px] font-bold text-[#111827] leading-tight">
+                Z-Report (End-of-Day)
+              </h3>
+              <p className="text-[10px] text-[#6B7280] tabular-nums">{report.isoDate}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#E5E7EB]/60 hover:text-[#111827]"
+            aria-label="Close Z-Report"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto">
+          <div id="printable-z-report" className="p-5 text-[#111827] bg-white space-y-3">
+            <div className="text-center pb-3 border-b border-dashed border-[#CBD5E1]">
+              <img
+                src="/logo.png"
+                alt="NovaMart"
+                className="mx-auto mb-1 h-10 w-10 object-contain"
+              />
+              <h4 className="text-[15px] font-extrabold tracking-tight">NovaMart Store Console</h4>
+              <p className="text-[10px] uppercase tracking-wider font-semibold text-[#6B7280]">
+                Daily Closing Z-Report Summary
+              </p>
+              <p className="mt-1 text-[10px] font-mono text-[#6B7280] tabular-nums">
+                Date: {report.isoDate} • Generated: {formatDateTime(report.generatedAt)}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 text-[12px]">
+              <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                <p className="text-[10px] font-semibold uppercase text-[#6B7280]">Total Bills</p>
+                <p className="mt-0.5 text-[20px] font-extrabold text-[#111827] tabular-nums">
+                  {formatNumber(report.totalBills)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#FED7AA] bg-[#FFF7ED] p-3">
+                <p className="text-[10px] font-semibold uppercase text-[#C2410C]">Net Sales</p>
+                <p className="mt-0.5 text-[18px] font-extrabold text-[#F97316] tabular-nums">
+                  {formatINR(report.netSales)}
+                </p>
+              </div>
+            </div>
+
+            {/* Sales & Discount */}
+            <div className="py-2.5 border-y border-dashed border-[#CBD5E1] font-mono text-[11px] space-y-1 tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[#6B7280]">Gross Sales</span>
+                <span className="font-semibold text-[#111827]">{formatINR(report.grossSales)}</span>
+              </div>
+              <div className="flex justify-between text-[#16A34A]">
+                <span>Total Product Discount</span>
+                <span className="font-semibold">- {formatINR(report.totalDiscount)}</span>
+              </div>
+              <div className="flex justify-between font-bold pt-1 border-t border-[#F3F4F6]">
+                <span>Net Sales</span>
+                <span>{formatINR(report.netSales)}</span>
+              </div>
+            </div>
+
+            {/* Payment Mode Breakdown */}
+            <div className="space-y-1.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                Payment Mode Breakdown
+              </p>
+              <div className="rounded-xl border border-[#E5E7EB] divide-y divide-[#F3F4F6] text-[12px]">
+                {report.payments.map((p) => (
+                  <div key={p.mode} className="flex items-center justify-between px-3 py-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: PAYMENT_COLORS[p.mode] || '#6B7280' }}
+                      />
+                      <span className="font-semibold text-[#111827]">{p.label}</span>
+                      <span className="text-[11px] text-[#6B7280] tabular-nums">
+                        ({p.bill_count} {p.bill_count === 1 ? 'bill' : 'bills'})
+                      </span>
+                    </div>
+                    <span className="font-mono font-bold text-[#111827] tabular-nums">
+                      {formatINR(p.amount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* GST Breakdown */}
+            <div className="py-2.5 border-t border-dashed border-[#CBD5E1] font-mono text-[11px] space-y-1 tabular-nums">
+              <p className="font-sans text-[10px] font-bold uppercase tracking-wider text-[#6B7280] mb-1">
+                GST Breakdown
+              </p>
+              <div className="flex justify-between font-bold text-[#111827]">
+                <span>Total GST</span>
+                <span>{formatINR(report.totalGst)}</span>
+              </div>
+              <div className="flex justify-between text-[#6B7280] pl-2">
+                <span>CGST (50%)</span>
+                <span>{formatINR(report.cgst)}</span>
+              </div>
+              <div className="flex justify-between text-[#6B7280] pl-2">
+                <span>SGST (50%)</span>
+                <span>{formatINR(report.sgst)}</span>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-[#9CA3AF] text-center leading-snug">
+              {report.scopeNote}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex gap-2 p-3.5 border-t border-[#E5E7EB] bg-[#F9FAFB] shrink-0 no-print">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#111827] px-3 py-2.5 text-[12px] font-semibold text-white hover:bg-[#1F2937] transition-colors"
+          >
+            <Download className="h-4 w-4" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#F97316] px-3 py-2.5 text-[12px] font-semibold text-white hover:bg-[#EA580C] transition-colors"
+          >
+            <Printer className="h-4 w-4" />
+            Print Report
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -157,6 +411,12 @@ export default function StreamDashboard({
   )
   const [error, setError] = useState('')
   const [selectedBillId, setSelectedBillId] = useState(null)
+  const [zReportOpen, setZReportOpen] = useState(false)
+
+  const zReportData = useMemo(
+    () => (zReportOpen ? buildZReportData(view, dashboard, billsData) : null),
+    [zReportOpen, view, dashboard, billsData],
+  )
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
@@ -265,6 +525,15 @@ export default function StreamDashboard({
             Live Overview
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => setZReportOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-[#111827] px-3 py-2 text-[12px] font-semibold text-white hover:bg-[#1F2937] transition-colors"
+          title="Open End-of-Day Z-Report Summary (uses loaded data only)"
+        >
+          <FileBarChart2 className="h-3.5 w-3.5 text-[#F97316]" />
+          Z-Report
+        </button>
         <button
           type="button"
           onClick={() => loadData(true)}
@@ -437,6 +706,11 @@ export default function StreamDashboard({
         </div>
 
         <TransactionReceiptModal billId={selectedBillId} onClose={() => setSelectedBillId(null)} />
+        <ZReportModal
+          open={zReportOpen}
+          report={zReportData}
+          onClose={() => setZReportOpen(false)}
+        />
       </div>
     )
   }
@@ -743,6 +1017,11 @@ export default function StreamDashboard({
       </div>
 
       <TransactionReceiptModal billId={selectedBillId} onClose={() => setSelectedBillId(null)} />
+      <ZReportModal
+        open={zReportOpen}
+        report={zReportData}
+        onClose={() => setZReportOpen(false)}
+      />
     </div>
   )
 }

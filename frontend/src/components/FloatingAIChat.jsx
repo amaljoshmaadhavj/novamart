@@ -551,7 +551,7 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask about sales, GST, top products... (Shift+Enter for newline)"
+              placeholder="Ask about sales, GST, top products..."
               disabled={loading}
               className="flex-1 min-h-[40px] max-h-[96px] resize-none rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2.5 text-[13px] leading-snug text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15 disabled:opacity-60"
             />

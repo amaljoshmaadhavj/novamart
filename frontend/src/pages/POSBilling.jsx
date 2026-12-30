@@ -217,6 +217,8 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
   const [error, setError] = useState('')
 
   const [search, setSearch] = useState('')
+  const [scanFeedback, setScanFeedback] = useState(null)
+  const scanTimerRef = useRef(null)
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [selectedBrand, setSelectedBrand] = useState('All')
 
@@ -517,6 +519,41 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
     }
   }
 
+  const showScanFeedback = useCallback((type, message) => {
+    setScanFeedback({ type, message })
+    if (scanTimerRef.current) clearTimeout(scanTimerRef.current)
+    scanTimerRef.current = setTimeout(() => setScanFeedback(null), 2600)
+  }, [])
+
+  useEffect(() => () => {
+    if (scanTimerRef.current) clearTimeout(scanTimerRef.current)
+  }, [])
+
+  const handleSearchKeyDown = (e) => {
+    if (e.key !== 'Enter') return
+    const query = search.trim()
+    if (!query) return
+    e.preventDefault()
+
+    const queryLower = query.toLowerCase()
+    const exactMatch =
+      products.find((p) => String(p.product_key) === query) ||
+      products.find((p) => String(p.sku || '').toLowerCase() === queryLower) ||
+      (filteredProducts.length === 1 ? filteredProducts[0] : null)
+
+    if (!exactMatch) return
+
+    const { onHand } = getEffectiveStock(exactMatch, storeKey)
+    if (onHand !== null && onHand <= 0) {
+      showScanFeedback('warning', `Out of stock: ${exactMatch.product_name}`)
+      return
+    }
+
+    addToCart(exactMatch)
+    setSearch('')
+    showScanFeedback('success', `Added: ${exactMatch.product_name}`)
+  }
+
   return (
     <div className="flex flex-col xl:flex-row gap-3.5 xl:h-full min-h-0 pb-20 xl:pb-0">
       {/* Left / Center Product Catalog Panel */}
@@ -531,7 +568,8 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by product name, brand, pack size, or SKU..."
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Search by product name, brand, pack size, or SKU (Enter to add)..."
                 className="w-full h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-8 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15"
               />
               {search && (
@@ -580,7 +618,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {['All', ...categories].map((cat) => {
               const active = selectedCategory === cat
-              return (
+  return (
                 <button
                   key={cat}
                   type="button"
@@ -599,10 +637,23 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
 
           {/* Meta status strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7280] pt-0.5">
-            <span>
-              Showing <strong className="text-[#111827] tabular-nums">{filteredProducts.length}</strong> of{' '}
-              <strong className="text-[#111827] tabular-nums">{products.length}</strong> products
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Showing <strong className="text-[#111827] tabular-nums">{filteredProducts.length}</strong> of{' '}
+                <strong className="text-[#111827] tabular-nums">{products.length}</strong> products
+              </span>
+              {scanFeedback && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    scanFeedback.type === 'warning'
+                      ? 'bg-red-50 border-red-200 text-[#EF4444]'
+                      : 'bg-[#F0FDF4] border-[#BBF7D0] text-[#16A34A]'
+                  }`}
+                >
+                  {scanFeedback.message}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <span
                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
@@ -683,7 +734,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
                 const isOutOfStock = onHand !== null && onHand <= 0
                 const isLowStock = onHand !== null && onHand > 0 && onHand <= (reorderLevel ?? 15)
 
-                return (
+  return (
                   <div
                     key={product.product_key}
                     className={`group relative flex flex-col justify-between rounded-2xl border bg-white p-3.5 shadow-card transition-all ${
@@ -870,7 +921,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               {PAYMENT_OPTIONS.map((opt) => {
                 const Icon = opt.icon
                 const active = paymentMode === opt.id
-                return (
+  return (
                   <button
                     key={opt.id}
                     type="button"
@@ -910,7 +961,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               const gst = round2((taxable * item.gst_rate_pct) / 100)
               const lineTotal = round2(taxable + gst)
 
-              return (
+  return (
                 <div key={item.product_key} className="py-2.5 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">

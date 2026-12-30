@@ -65,10 +65,13 @@
     visibility: hidden;
   }
   #printable-receipt,
-  #printable-receipt * {
+  #printable-receipt *,
+  #printable-z-report,
+  #printable-z-report * {
     visibility: visible;
   }
-  #printable-receipt {
+  #printable-receipt,
+  #printable-z-report {
     position: fixed;
     left: 50%;
     transform: translateX(-50%);

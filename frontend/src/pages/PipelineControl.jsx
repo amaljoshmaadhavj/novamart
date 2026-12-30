@@ -157,13 +157,18 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
   }, [refreshTick]) // Load from cache on mount; hit API only when uncached or explicit manual Refresh.
 
   const handleStartPipeline = async () => {
-    if (starting) return
+    if (starting || hasRunningExecution) return
     setStarting(true)
     setError('')
     setNotice('')
     try {
       const res = await api.startPipeline()
-      setNotice(`Execution started: ${res.name}`)
+      const timeLabel = new Date().toLocaleTimeString('en-IN', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      })
+      setNotice(`Sync started at ${timeLabel} • ${res.name}`)
       setSelectedArn(res.execution_arn)
       await loadStatus(res.execution_arn, true)
     } catch (err) {
@@ -201,6 +206,9 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
 
   const executions = data?.executions || []
   const selectedExec = data?.selected_execution
+  const hasRunningExecution = executions.some(
+    (ex) => String(ex.status || '').toUpperCase() === 'RUNNING',
+  )
 
   return (
     <div className="space-y-4">
@@ -234,15 +242,20 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
           <button
             type="button"
             onClick={handleStartPipeline}
-            disabled={starting}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#F97316] px-4 py-2.5 text-[12px] font-bold text-white hover:bg-[#EA580C] disabled:opacity-60 shadow-sm transition-colors"
+            disabled={starting || hasRunningExecution}
+            title={
+              hasRunningExecution
+                ? 'A warehouse sync execution is already running. Click Refresh Status to check progress.'
+                : 'Trigger a manual warehouse sync'
+            }
+            className="inline-flex items-center gap-2 rounded-xl bg-[#F97316] px-4 py-2.5 text-[12px] font-bold text-white hover:bg-[#EA580C] disabled:opacity-60 disabled:cursor-not-allowed shadow-sm transition-colors"
           >
-            {starting ? (
+            {starting || hasRunningExecution ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Play className="h-4 w-4 fill-white" />
             )}
-            {starting ? 'Starting...' : 'Run Sync Now'}
+            {starting ? 'Starting...' : hasRunningExecution ? 'Sync Running...' : 'Run Sync Now'}
           </button>
         </div>
       </div>
