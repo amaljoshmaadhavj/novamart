@@ -60,9 +60,10 @@ flowchart LR
 
 - **Role-Based Login & Sign Up (Demo Auth)**:
   - Client-side Login and Sign Up flow stored locally in `localStorage` (`novamart_mock_users` / `novamart_session`) with no database or backend auth endpoints.
-  - Supports **Cashier**, **Store Manager**, and **Admin** roles with one-click **Quick Demo Login** buttons, route guards, role-filtered sidebar navigation, personalized profile badge, and **Sign Out**.
+  - Supports **Cashier**, **Store Manager**, and **Admin** roles with **Quick Demo Login** buttons that auto-fill credentials (requiring **Sign In to Console**), route guards, role-filtered sidebar navigation, bottom-left profile card, and **Sign Out**.
 - **Point of Sale**:
   - Live product catalog (alphabetically sorted) loaded from `novamart.gold_dim_product` joined with latest snapshot stock levels from `novamart.gold_fact_inventory` (5-minute backend caching + instant `sessionStorage` hydration).
+  - **Quick Barcode / SKU Scanner Input**: Press `Enter` in the product search bar on an exact `product_key`, exact SKU, or single filtered match to instantly add 1 unit (with inline added/out-of-stock toast, zero backend calls).
   - Real-time **Low Stock** (`Low • X left` amber badge) and **Out of Stock** (red badge, dimmed card, disabled `+` button) indicators—store-aware with zero extra queries when switching stores.
   - Active Order panel with store/customer selectors, payment mode selection (**UPI**, **Card**, **Cash**), quantity steppers, and per-line discount percentages—sized to keep **Save Draft**, **Bill & Payment**, and **Bill & Print** always visible without clipping.
   - **Save Draft / Hold Cart**: Hold multiple carts locally in `localStorage` (`novamart_pos_drafts`), clear the active counter for the next customer, and browse/resume/delete held orders from the **Drafts (N)** modal.
@@ -71,18 +72,20 @@ flowchart LR
 - **Live Operations (Real-Time Stream Analytics)**:
   - **Live Overview** (`/live-overview`): **Live Revenue**, **Live Orders**, **Avg Order Value**, **GST Collected**, **Payment Mode Split** donut chart, **Hourly Revenue Trend** area chart, **Top 5 Selling Products** bar chart, and **Latest Transactions**.
   - **Recent Transactions** (`/transactions`): Searchable, filterable, paginated table of completed POS orders with **View** opening the same printable GST `ReceiptModal` (line items + `Event ID`) and CSV export.
+  - **Z-Report (End-of-Day Summary)**: Accessible from both **Live Overview** and **Recent Transactions** using already-loaded data (zero extra Redshift queries)—shows Total Bills, Gross/Net Sales, Discounts, Cash/UPI/Card breakdown, **CGST/SGST (50/50) split**, **Export CSV** (`novamart-z-report-YYYY-MM-DD.csv`), and thermal **Print Report**.
 - **Analytics & Catalog (Batch Warehouse Analytics)**:
   - **Sales Analytics** (`/sales-analytics`): Dynamic Gold-layer KPIs (**Total Revenue**, **Total Orders**, **Registered Customers**, **Active SKUs**), collapsible **Data Sources** status panel, category sales chart, inventory health overview, and daily sales trend.
   - **Inventory** (`/inventory`): Searchable, status-filterable (`In Stock`, `Low Stock`, `Out of Stock`) ledger with pagination and CSV export.
   - **Order History** (`/orders`): Unified searchable ledger with a **Historical Orders / Live Orders** source toggle, formatted `order_date_key` dates (`26 Dec 2025`), percentage `discount_pct`, muted `Other` payment pill, pagination, and CSV export.
 - **Data Sync (System & Data)**:
   - Visual 3-step tracker (`BronzeToSilver` → `SilverToGold` → `GoldToRedshift`) linked to `novamart-batch-pipeline` at `/data-sync`.
-  - On-demand **Run Sync Now** trigger and clickable execution history table (no auto-execution on startup).
+  - On-demand **Run Sync Now** trigger with timestamped confirmation toast, duplicate-run guard (disabled as **Sync Running...** while any execution is `RUNNING`), and clickable execution history table (no auto-execution or background polling).
 - **Floating AI Chat Widget**:
-  - Available bottom-right after login for **Store Manager** and **Admin** roles with scope selector (`All Data`, `Stream`, `Batch`) and quick prompt chips.
-  - Converts natural-language questions into a **single read-only `SELECT`/`WITH` Redshift SQL query**, runs strict Python safety validation, executes via the Redshift Data API, and summarizes results in plain English.
-  - Automatic **dual OpenRouter API key fallback** (`OPENROUTER_API_KEY_1` → `OPENROUTER_API_KEY_2`) on rate-limit, quota, auth, or server errors.
-  - Locked to **100% free models only** (`openrouter/free` or model IDs ending in `:free`); displays expandable SQL preview, compact result table, key slot used, and resolved free model badge.
+  - Available bottom-right after login for **Store Manager** and **Admin** roles with scope selector (`All Data`, `Stream`, `Batch`), quick prompt chips, safe Markdown rendering (bold, lists, inline code), `sessionStorage` chat history (`novamart_ai_chat_history`), thinking indicator, and `Enter` to send (`Shift+Enter` for newline).
+  - **Pre-LLM Destructive-Intent Guard**: Blocks write/delete prompts (`DELETE`, `DROP`, `TRUNCATE`, `UPDATE`, `INSERT`, `ALTER`, `GRANT`, `REVOKE`, `"delete all"`, `"wipe"`, etc.) before calling OpenRouter or Redshift.
+  - Converts natural-language questions into a **single read-only `SELECT`/`WITH` Redshift SQL query**, strips markdown code fences and `<think>` tags, runs strict Python safety validation, executes via the Redshift Data API, and summarizes results in plain English.
+  - Automatic empty-response retry with larger token budgets and **dual OpenRouter API key fallback** (`OPENROUTER_API_KEY_1` → `OPENROUTER_API_KEY_2`) on rate-limit, quota, auth, or server errors.
+  - Locked to **100% free models only** (`openrouter/free` or model IDs ending in `:free`); displays expandable SQL preview with **Copy SQL / Copied!**, compact result table, key slot used, and resolved free model badge.
 
 ---
 
@@ -250,7 +253,8 @@ Open `http://127.0.0.1:5173` in your browser.
   - **Active Order Layout Fix**: Flex-column height sizing with scrollable cart items and pinned footer buttons so **Save Draft**, **Bill & Payment**, and **Bill & Print** never clip on laptop viewports or overlap the compact floating AI chat button.
   - **Role-Based Mock Auth**: Client-side Login / Sign Up (`Cashier`, `Store Manager`, `Admin`) with Quick Demo Login pills, route guards, role-filtered navigation, and AI Chat visibility gating.
   - **Instant Navigation, Routing & Parallel Queries**: Real URL routing via `react-router-dom` (`/login`, `/pos`, `/live-overview`, `/transactions`, `/sales-analytics`, `/inventory`, `/orders`, `/data-sync`), `sessionStorage` caching across all pages, direct non-lazy imports, request deduplication, 5-minute backend TTL caches, parallelized `ThreadPoolExecutor` Redshift queries, and `0.25s` Redshift Data API polling with per-request timing logs.
-  - **Checkout Operations & Stock Guardrails**: Multi-draft Hold Cart (`novamart_pos_drafts`, **Drafts (N)** Resume/Delete modal), reusable 80mm thermal GST `ReceiptModal` (CGST/SGST split, Firehose `RecordId` / `Event ID`, and reprint from **Recent Transactions**), and live store-aware **Low Stock** / **Out of Stock** badges on POS product cards.
+  - **Checkout Operations & Stock Guardrails**: Multi-draft Hold Cart (`novamart_pos_drafts`, **Drafts (N)** Resume/Delete modal), quick Barcode/SKU `Enter`-to-add scanner, reusable 80mm thermal GST `ReceiptModal` (CGST/SGST split, Firehose `RecordId` / `Event ID`, and reprint from **Recent Transactions**), and live store-aware **Low Stock** / **Out of Stock** badges on POS product cards.
+  - **Closing Summary, Sync Guardrails & AI Chat Polish**: End-of-day **Z-Report** modal (CSV export + thermal print from loaded data), **Data Sync** timestamped confirmation & duplicate-run guard (`Sync Running...`), pre-LLM destructive-intent guard, empty OpenRouter response retries, Markdown chat formatting, `Copy SQL`, `sessionStorage` chat history, and concise composer UX.
 - **Future Enhancements**:
   - Replace mock `localStorage` auth with a production identity provider (e.g., Amazon Cognito or JWT backend auth) if deploying beyond local use.
   - Add date-range filters and multi-store comparison charts on **Sales Analytics**.
