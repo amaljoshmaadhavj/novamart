@@ -7,14 +7,16 @@ import {
   Copy,
   Database,
   KeyRound,
-  Loader2,
   MessageSquareText,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
 import { api } from '../api'
+
+const CHAT_HISTORY_KEY = 'novamart_ai_chat_history'
 
 const QUICK_PROMPTS = [
   "Today's GST collected",
@@ -28,6 +30,134 @@ const MODES = [
   { id: 'stream', label: 'Stream' },
   { id: 'batch', label: 'Batch' },
 ]
+
+const WELCOME_MESSAGE = {
+  id: 'welcome',
+  role: 'assistant',
+  content:
+    'Ask any retail analytics question about your live POS orders or historical sales data. I generate **read-only Redshift SQL** and automatically fail over between free OpenRouter keys.',
+  meta: null,
+}
+
+function loadChatHistory() {
+  try {
+    const raw = sessionStorage.getItem(CHAT_HISTORY_KEY)
+    if (!raw) return [WELCOME_MESSAGE]
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed
+  } catch {
+    // Ignore corrupt storage
+  }
+  return [WELCOME_MESSAGE]
+}
+
+function saveChatHistory(messages) {
+  try {
+    // Keep the most recent 40 messages to stay well within sessionStorage limits.
+    sessionStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(messages.slice(-40)))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Lightweight, safe inline Markdown renderer (bold, inline code) — no dangerouslySetInnerHTML.
+ */
+function renderInlineMarkdown(text) {
+  const str = String(text || '')
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  const parts = str.split(tokenRe)
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-[#111827]">
+          {part.slice(2, -2)}
+        </strong>
+      )
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-[#F3F4F6] px-1 py-0.5 font-mono text-[11.5px] text-[#C2410C]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      )
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>
+  })
+}
+
+/**
+ * Renders basic Markdown blocks (paragraphs, bullet lists, numbered lists, bold, inline code).
+ */
+function MarkdownMessage({ content }) {
+  const lines = String(content || '').replace(/\r\n/g, '\n').split('\n')
+  const blocks = []
+  let listType = null
+  let listItems = []
+
+  const flushList = () => {
+    if (listItems.length === 0) return
+    blocks.push({ type: listType, items: listItems })
+    listType = null
+    listItems = []
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) {
+      flushList()
+      continue
+    }
+    const bulletMatch = line.match(/^[-*•]\s+(.*)$/)
+    const orderedMatch = line.match(/^\d+\.\s+(.*)$/)
+    if (bulletMatch) {
+      if (listType && listType !== 'ul') flushList()
+      listType = 'ul'
+      listItems.push(bulletMatch[1])
+    } else if (orderedMatch) {
+      if (listType && listType !== 'ol') flushList()
+      listType = 'ol'
+      listItems.push(orderedMatch[1])
+    } else {
+      flushList()
+      blocks.push({ type: 'p', text: line })
+    }
+  }
+  flushList()
+
+  if (blocks.length === 0) {
+    return <p className="leading-relaxed text-[#6B7280]">No content returned.</p>
+  }
+
+  return (
+    <div className="space-y-1.5 leading-relaxed text-[13px] text-[#111827]">
+      {blocks.map((block, bIdx) => {
+        if (block.type === 'ul') {
+          return (
+            <ul key={bIdx} className="list-disc pl-4 space-y-1">
+              {block.items.map((item, iIdx) => (
+                <li key={iIdx}>{renderInlineMarkdown(item)}</li>
+              ))}
+            </ul>
+          )
+        }
+        if (block.type === 'ol') {
+          return (
+            <ol key={bIdx} className="list-decimal pl-4 space-y-1">
+              {block.items.map((item, iIdx) => (
+                <li key={iIdx}>{renderInlineMarkdown(item)}</li>
+              ))}
+            </ol>
+          )
+        }
+        return <p key={bIdx}>{renderInlineMarkdown(block.text)}</p>
+      })}
+    </div>
+  )
+}
 
 function SqlPreview({ sql }) {
   const [open, setOpen] = useState(false)
@@ -57,16 +187,19 @@ function SqlPreview({ sql }) {
         {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
       </button>
       {open && (
-        <div className="relative border-t border-[#E5E7EB] bg-[#111827] text-[#E5E7EB] p-2.5">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="absolute right-2 top-2 inline-flex items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white hover:bg-white/20"
-          >
-            {copied ? <Check className="h-3 w-3 text-[#4ADE80]" /> : <Copy className="h-3 w-3" />}
-            {copied ? 'Copied' : 'Copy'}
-          </button>
-          <pre className="text-[11px] leading-relaxed font-mono whitespace-pre-wrap pr-14 overflow-x-auto">
+        <div className="border-t border-[#E5E7EB] bg-[#111827] text-[#E5E7EB]">
+          <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-white/10">
+            <span className="text-[10px] font-mono text-gray-400">READ-ONLY SELECT</span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20 transition-colors"
+            >
+              {copied ? <Check className="h-3 w-3 text-[#4ADE80]" /> : <Copy className="h-3 w-3" />}
+              {copied ? 'Copied!' : 'Copy SQL'}
+            </button>
+          </div>
+          <pre className="p-2.5 text-[11px] leading-relaxed font-mono whitespace-pre-wrap overflow-x-auto">
             {sql}
           </pre>
         </div>
@@ -119,23 +252,34 @@ function ResultTablePreview({ columns, rows, rowCount }) {
   )
 }
 
+function ThinkingIndicator() {
+  return (
+    <div className="flex justify-start">
+      <div className="inline-flex items-center gap-2.5 rounded-2xl rounded-bl-sm border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-[12px] text-[#6B7280] shadow-sm">
+        <div className="flex items-center gap-1" aria-hidden="true">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#F97316] animate-bounce [animation-delay:-0.3s]" />
+          <span className="h-1.5 w-1.5 rounded-full bg-[#F97316] animate-bounce [animation-delay:-0.15s]" />
+          <span className="h-1.5 w-1.5 rounded-full bg-[#F97316] animate-bounce" />
+        </div>
+        <span>Thinking &amp; querying Redshift...</span>
+      </div>
+    </div>
+  )
+}
+
 export default function FloatingAIChat({ defaultMode = 'all', compact = false }) {
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState(defaultMode)
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
-  const [messages, setMessages] = useState([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content:
-        'Ask any retail analytics question about your live POS stream or batch warehouse tables. I generate read-only Redshift SQL and automatically fail over between OpenRouter API keys.',
-      meta: null,
-    },
-  ])
+  const [messages, setMessages] = useState(() => loadChatHistory())
 
   const endRef = useRef(null)
   const inputRef = useRef(null)
+
+  useEffect(() => {
+    saveChatHistory(messages)
+  }, [messages])
 
   useEffect(() => {
     if (open) {
@@ -168,6 +312,7 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
           columns: res.columns,
           rows: res.rows,
           rowCount: res.row_count,
+          blocked: Boolean(res.blocked),
           meta: {
             keyUsed: res.key_used,
             fallbackTriggered: res.fallback_triggered,
@@ -193,14 +338,27 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
   }
 
   const clearChat = () => {
-    setMessages([
+    const reset = [
       {
-        id: 'welcome-reset',
+        id: `welcome-${Date.now()}`,
         role: 'assistant',
-        content: 'Conversation cleared. Ask a new question about NovaMart stream or batch data.',
+        content: 'Conversation cleared. Ask a new question about NovaMart live or historical data.',
         meta: null,
       },
-    ])
+    ]
+    setMessages(reset)
+    try {
+      sessionStorage.removeItem(CHAT_HISTORY_KEY)
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      sendQuestion(input)
+    }
   }
 
   return (
@@ -288,7 +446,7 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
                 return (
                   <div key={msg.id} className="flex justify-end">
                     <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#F97316] px-3.5 py-2.5 text-[13px] text-white shadow-sm">
-                      <p className="leading-snug">{msg.content}</p>
+                      <p className="leading-snug whitespace-pre-wrap">{msg.content}</p>
                       <span className="mt-1 block text-right text-[9px] uppercase tracking-wider text-orange-100">
                         {msg.mode} mode
                       </span>
@@ -312,8 +470,14 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
 
               return (
                 <div key={msg.id} className="flex justify-start">
-                  <div className="w-full max-w-[95%] rounded-2xl rounded-bl-sm border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-[13px] text-[#111827] shadow-sm">
-                    <p className="leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                  <div
+                    className={`w-full max-w-[95%] rounded-2xl rounded-bl-sm border px-3.5 py-2.5 shadow-sm ${
+                      msg.blocked
+                        ? 'border-amber-200 bg-amber-50/70'
+                        : 'border-[#E5E7EB] bg-white'
+                    }`}
+                  >
+                    <MarkdownMessage content={msg.content} />
 
                     {msg.sql && <SqlPreview sql={msg.sql} />}
                     {msg.rows && msg.rows.length > 0 && (
@@ -326,32 +490,41 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
 
                     {msg.meta && (
                       <div className="mt-2.5 pt-2 border-t border-[#F3F4F6] flex flex-wrap items-center gap-1.5 text-[10px]">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold border ${
-                            msg.meta.fallbackTriggered
-                              ? 'bg-amber-50 text-amber-700 border-amber-200'
-                              : 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
-                          }`}
-                          title={msg.meta.fallbackReason || `Answered via ${msg.meta.keyUsed}`}
-                        >
-                          <KeyRound className="h-2.5 w-2.5" />
-                          {msg.meta.fallbackTriggered
-                            ? `${msg.meta.keyUsed} (fallback)`
-                            : msg.meta.keyUsed}
-                        </span>
-                        <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[#6B7280] font-medium tabular-nums">
-                          {msg.rowCount ?? 0} rows
-                        </span>
-                        <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[#6B7280] font-medium tabular-nums">
-                          {msg.meta.executionMs} ms
-                        </span>
-                        {msg.meta.model && (
-                          <span
-                            className="rounded-full bg-[#F0FDF4] border border-[#BBF7D0] px-2 py-0.5 text-[#15803D] font-mono truncate max-w-[180px]"
-                            title={`Free OpenRouter model: ${msg.meta.model}`}
-                          >
-                            FREE • {msg.meta.model}
+                        {msg.blocked ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 font-semibold text-amber-800">
+                            <ShieldCheck className="h-3 w-3" />
+                            Read-only guard (0 API calls)
                           </span>
+                        ) : (
+                          <>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold border ${
+                                msg.meta.fallbackTriggered
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
+                              }`}
+                              title={msg.meta.fallbackReason || `Answered via ${msg.meta.keyUsed}`}
+                            >
+                              <KeyRound className="h-2.5 w-2.5" />
+                              {msg.meta.fallbackTriggered
+                                ? `${msg.meta.keyUsed} (fallback)`
+                                : msg.meta.keyUsed}
+                            </span>
+                            <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[#6B7280] font-medium tabular-nums">
+                              {msg.rowCount ?? 0} rows
+                            </span>
+                            <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[#6B7280] font-medium tabular-nums">
+                              {msg.meta.executionMs} ms
+                            </span>
+                            {msg.meta.model && (
+                              <span
+                                className="rounded-full bg-[#F0FDF4] border border-[#BBF7D0] px-2 py-0.5 text-[#15803D] font-mono truncate max-w-[180px]"
+                                title={`Free OpenRouter model: ${msg.meta.model}`}
+                              >
+                                FREE • {msg.meta.model}
+                              </span>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -360,33 +533,27 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
               )
             })}
 
-            {loading && (
-              <div className="flex justify-start">
-                <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-[12px] text-[#6B7280] shadow-sm">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#F97316]" />
-                  <span>Generating SQL & querying Redshift...</span>
-                </div>
-              </div>
-            )}
+            {loading && <ThinkingIndicator />}
             <div ref={endRef} />
           </div>
 
-          {/* Input composer */}
+          {/* Input composer (Enter sends, Shift+Enter inserts newline) */}
           <form
             onSubmit={(e) => {
               e.preventDefault()
               sendQuestion(input)
             }}
-            className="flex items-center gap-2 border-t border-[#E5E7EB] bg-white p-3 shrink-0"
+            className="flex items-end gap-2 border-t border-[#E5E7EB] bg-white p-3 shrink-0"
           >
-            <input
+            <textarea
               ref={inputRef}
-              type="text"
+              rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about sales, GST, top products..."
+              onKeyDown={handleKeyDown}
+              placeholder="Ask about sales, GST, top products... (Shift+Enter for newline)"
               disabled={loading}
-              className="flex-1 h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15 disabled:opacity-60"
+              className="flex-1 min-h-[40px] max-h-[96px] resize-none rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2.5 text-[13px] leading-snug text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15 disabled:opacity-60"
             />
             <button
               type="submit"
@@ -394,7 +561,7 @@ export default function FloatingAIChat({ defaultMode = 'all', compact = false })
               className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#F97316] text-white hover:bg-[#EA580C] disabled:opacity-50 transition-colors shrink-0"
               aria-label="Send question"
             >
-              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              <Send className="h-4 w-4" />
             </button>
           </form>
         </div>

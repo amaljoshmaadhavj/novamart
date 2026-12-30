@@ -54,6 +54,36 @@ FORBIDDEN_RE = re.compile(
 
 FALLBACK_HTTP_STATUSES = {401, 402, 403, 408, 429, 500, 502, 503, 504}
 
+DESTRUCTIVE_REFUSAL_MESSAGE = (
+    "I can only run read-only analytics queries (SELECT). "
+    "Write or delete operations are blocked."
+)
+
+# Pre-LLM guard: catch explicit SQL write/DDL keywords and destructive natural-language intents
+# before spending an OpenRouter API call or touching Redshift.
+_DESTRUCTIVE_INTENT_RE = re.compile(
+    r"\b("
+    r"delete|drop|truncate|update|insert|alter|grant|revoke|wipe|purge|"
+    r"delete\s+all|remove\s+all|clear\s+(?:the\s+)?table|clear\s+all|"
+    r"erase\s+(?:all|data|table|records|bills)|empty\s+(?:the\s+)?table|"
+    r"create\s+(?:table|schema|view|database|index)|"
+    r"reset\s+(?:the\s+)?(?:db|database|table|data)|"
+    r"modify\s+(?:price|prices|data|record|records|table|bill|bills)|"
+    r"change\s+(?:the\s+)?(?:price|prices|stock|table)"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+
+
+def has_destructive_intent(question: str) -> bool:
+    """Return True if the user prompt asks for a write, schema change, or destructive operation."""
+    text = (question or "").strip()
+    if not text:
+        return False
+    # Allow harmless analytical questions like "show update date" only? Better to stay strict on
+    # core destructive SQL/write verbs as requested.
+    return bool(_DESTRUCTIVE_INTENT_RE.search(text))
+
 
 class AIChatError(RuntimeError):
     def __init__(self, message: str, status_code: int = 502):
@@ -84,11 +114,32 @@ def _strip_reasoning_tags(text: str) -> str:
     return re.sub(r"<think>.*?</think>", "", text or "", flags=re.IGNORECASE | re.DOTALL).strip()
 
 
+def _extract_message_text(message: Any) -> str:
+    """Safely extract plain text from OpenRouter message.content (str, list of parts, or None)."""
+    if not isinstance(message, dict):
+        return ""
+    raw = message.get("content")
+    if isinstance(raw, str):
+        return _strip_reasoning_tags(raw)
+    if isinstance(raw, list):
+        parts: list[str] = []
+        for part in raw:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and part.get("text"):
+                parts.append(str(part["text"]))
+        return _strip_reasoning_tags("\n".join(parts))
+    return ""
+
+
 def _extract_sql_from_llm(content: str) -> str:
     text = _strip_reasoning_tags(content)
     fence_match = re.search(r"```(?:sql)?\s*(.*?)```", text, flags=re.IGNORECASE | re.DOTALL)
     if fence_match:
         text = fence_match.group(1).strip()
+    # Handle any stray leading/trailing backtick fences left by partial formatting
+    text = re.sub(r"^```(?:sql)?\s*", "", text, flags=re.IGNORECASE).strip()
+    text = re.sub(r"\s*```$", "", text).strip()
     # Try JSON envelope if model returned JSON despite instructions
     if text.startswith("{") and text.endswith("}"):
         try:
@@ -185,9 +236,12 @@ def _should_fallback_body(data: Any) -> str | None:
 async def call_openrouter_with_fallback(
     messages: list[dict[str, str]],
     temperature: float = 0.0,
-    max_tokens: int = 900,
+    max_tokens: int = 1280,
 ) -> dict[str, Any]:
-    """Call OpenRouter free models only, with automatic failover from KEY_1 to KEY_2."""
+    """
+    Call OpenRouter free models only, with retry on empty content and automatic failover
+    from OPENROUTER_API_KEY_1 to OPENROUTER_API_KEY_2.
+    """
     settings = get_settings()
     model_id = settings.openrouter_model.strip() or "openrouter/free"
 
@@ -214,8 +268,9 @@ async def call_openrouter_with_fallback(
 
     errors: list[str] = []
     fallback_reason: str | None = None
+    max_empty_retries = 2
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    async with httpx.AsyncClient(timeout=50.0) as client:
         for idx, (slot, api_key) in enumerate(candidates):
             headers = {
                 "Authorization": f"Bearer {api_key}",
@@ -230,73 +285,80 @@ async def call_openrouter_with_fallback(
                 "max_tokens": max_tokens,
             }
 
-            try:
-                resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-            except httpx.HTTPError as exc:
-                reason = f"{slot} network/timeout error: {exc}"
-                logger.warning("OpenRouter %s", reason)
-                errors.append(reason)
-                fallback_reason = reason
-                continue
+            for attempt in range(max_empty_retries):
+                try:
+                    resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                except httpx.HTTPError as exc:
+                    reason = f"{slot} network/timeout error: {exc}"
+                    logger.warning("OpenRouter %s", reason)
+                    errors.append(reason)
+                    fallback_reason = reason
+                    break
 
-            if resp.status_code != 200:
-                body_snippet = resp.text[:300]
-                reason = f"{slot} HTTP {resp.status_code}: {body_snippet}"
-                logger.warning("OpenRouter failed (%s)", reason)
-                errors.append(reason)
-                if resp.status_code in FALLBACK_HTTP_STATUSES and idx < len(candidates) - 1:
+                if resp.status_code != 200:
+                    body_snippet = resp.text[:300]
+                    reason = f"{slot} HTTP {resp.status_code}: {body_snippet}"
+                    logger.warning("OpenRouter failed (%s)", reason)
+                    errors.append(reason)
                     fallback_reason = f"{slot} returned HTTP {resp.status_code}"
-                    continue
-                if idx < len(candidates) - 1:
-                    fallback_reason = f"{slot} returned HTTP {resp.status_code}"
-                    continue
-                raise AIChatError(
-                    f"OpenRouter request failed across configured keys: {'; '.join(errors)}",
-                    status_code=502,
-                )
+                    break
 
-            data = resp.json()
-            body_err = _should_fallback_body(data)
-            if body_err:
-                reason = f"{slot} API error: {body_err}"
-                logger.warning("OpenRouter failed (%s)", reason)
-                errors.append(reason)
-                fallback_reason = reason
-                if idx < len(candidates) - 1:
-                    continue
-                raise AIChatError(
-                    f"OpenRouter error across configured keys: {'; '.join(errors)}",
-                    status_code=502,
-                )
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    reason = f"{slot} invalid JSON response: {exc}"
+                    logger.warning("OpenRouter failed (%s)", reason)
+                    errors.append(reason)
+                    fallback_reason = reason
+                    break
 
-            choices = data.get("choices") or []
-            if not choices:
-                reason = f"{slot} returned empty choices"
-                errors.append(reason)
-                fallback_reason = reason
-                if idx < len(candidates) - 1:
-                    continue
-                raise AIChatError("OpenRouter returned an empty response.", status_code=502)
+                body_err = _should_fallback_body(data)
+                if body_err:
+                    reason = f"{slot} API error: {body_err}"
+                    logger.warning("OpenRouter failed (%s)", reason)
+                    errors.append(reason)
+                    fallback_reason = reason
+                    break
 
-            content = _strip_reasoning_tags(choices[0].get("message", {}).get("content", ""))
-            if not content:
-                reason = f"{slot} returned empty content"
-                errors.append(reason)
-                fallback_reason = reason
-                if idx < len(candidates) - 1:
-                    continue
-                raise AIChatError("OpenRouter returned an empty response.", status_code=502)
+                choices = data.get("choices") or []
+                if not choices:
+                    reason = f"{slot} returned empty choices (attempt {attempt + 1}/{max_empty_retries})"
+                    logger.warning("OpenRouter %s", reason)
+                    if attempt + 1 < max_empty_retries:
+                        await asyncio.sleep(0.4)
+                        continue
+                    errors.append(reason)
+                    fallback_reason = f"{slot} returned empty choices"
+                    break
 
-            return {
-                "content": content,
-                "key_used": slot,
-                "fallback_triggered": idx > 0,
-                "fallback_reason": fallback_reason if idx > 0 else None,
-                "model": data.get("model") or model_id,
-            }
+                content = _extract_message_text(choices[0].get("message"))
+                if not content:
+                    finish_reason = choices[0].get("finish_reason")
+                    reason = (
+                        f"{slot} returned empty content (finish_reason={finish_reason}, "
+                        f"attempt {attempt + 1}/{max_empty_retries})"
+                    )
+                    logger.warning("OpenRouter %s", reason)
+                    if attempt + 1 < max_empty_retries:
+                        # Slightly raise token budget on retry in case a reasoning model hit max_tokens.
+                        payload["max_tokens"] = min(max_tokens + 512, 2048)
+                        await asyncio.sleep(0.4)
+                        continue
+                    errors.append(reason)
+                    fallback_reason = f"{slot} returned empty content"
+                    break
+
+                return {
+                    "content": content,
+                    "key_used": slot,
+                    "fallback_triggered": idx > 0,
+                    "fallback_reason": fallback_reason if idx > 0 else None,
+                    "model": data.get("model") or model_id,
+                }
 
     raise AIChatError(
-        f"All OpenRouter API keys failed: {'; '.join(errors)}",
+        "The free AI model returned an empty or unavailable response across configured keys. "
+        "Please try asking again in a moment.",
         status_code=502,
     )
 
@@ -309,6 +371,28 @@ async def run_ai_analytics_chat(question: str, mode: str = "all") -> dict[str, A
         normalized_mode = "all"
 
     started = time.perf_counter()
+
+    # Pre-LLM destructive-intent guard: reject write/delete prompts immediately
+    # without calling OpenRouter or touching Redshift.
+    if has_destructive_intent(question):
+        logger.info("AI Chat blocked destructive prompt before LLM call: %r", question[:80])
+        return {
+            "answer": DESTRUCTIVE_REFUSAL_MESSAGE,
+            "sql": None,
+            "mode": normalized_mode,
+            "row_count": 0,
+            "columns": [],
+            "rows": [],
+            "key_used": "guard",
+            "sql_key_used": None,
+            "summary_key_used": None,
+            "fallback_triggered": False,
+            "fallback_reason": None,
+            "model": "read-only-guard",
+            "blocked": True,
+            "execution_time_ms": int((time.perf_counter() - started) * 1000),
+            "schema_warning": None,
+        }
 
     # Use cached schema metadata so the LLM writes valid Redshift column/table names.
     schema_warning: str | None = None
@@ -345,7 +429,7 @@ Available tables in schema `{settings.redshift_schema}` (mode={normalized_mode})
             {"role": "user", "content": question.strip()},
         ],
         temperature=0.0,
-        max_tokens=1000,
+        max_tokens=1536,
     )
 
     generated_sql = validate_read_only_sql(sql_resp["content"])
@@ -380,7 +464,7 @@ Available tables in schema `{settings.redshift_schema}` (mode={normalized_mode})
             },
         ],
         temperature=0.2,
-        max_tokens=800,
+        max_tokens=1280,
     )
 
     # Track fallback if either step required key_2
