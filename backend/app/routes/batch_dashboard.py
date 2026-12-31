@@ -97,6 +97,9 @@ def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
     prod_table = aws_client.find_existing_table(
         ["gold_dim_product", "dim_product", "dim_products"]
     )
+    store_table = aws_client.find_existing_table(
+        ["gold_dim_store", "dim_store", "dim_stores", "gold_dim_stores"]
+    )
 
     available_tables = sorted(schema_meta.keys())
     expected = {
@@ -336,14 +339,266 @@ def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
             logger.warning("Inventory health query failed: %s", exc)
         return inventory_health
 
-    # Run all 6 independent warehouse queries concurrently on Redshift Data API.
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    # --- Lightweight per-store breakdown (runs concurrently inside 5-min cached response) ---
+    sales_store_col = _pick_col(scols, ["store_key", "store_id"])
+    sales_cust_col = _pick_col(scols, ["customer_key", "customer_id"])
+
+    def fetch_stores() -> list[dict[str, Any]]:
+        if not store_table:
+            return []
+        stcols = aws_client.get_table_columns(store_table)
+        s_key = _pick_col(stcols, ["store_key", "store_id", "id"])
+        s_name = _pick_col(stcols, ["store_name", "name", "branch_name", "city"])
+        s_city = _pick_col(stcols, ["city", "location", "state"])
+        if not s_key:
+            return []
+        sel = [quote_ident(s_key)]
+        if s_name:
+            sel.append(quote_ident(s_name))
+        if s_city and s_city != s_name:
+            sel.append(quote_ident(s_city))
+        try:
+            res = aws_client.execute_query(
+                f"SELECT {', '.join(sel)} FROM {schema_q}.{quote_ident(store_table)} ORDER BY {quote_ident(s_key)} LIMIT 50"
+            )
+            out: list[dict[str, Any]] = []
+            for r in res["rows"]:
+                sk = r.get(s_key)
+                sn = str(r.get(s_name) if s_name and r.get(s_name) else f"Store #{sk}")
+                sc = str(r.get(s_city) if s_city and r.get(s_city) else "")
+                out.append(
+                    {
+                        "store_key": str(sk),
+                        "label": f"{sn} ({sc})" if sc and sc not in sn else sn,
+                    }
+                )
+            return out
+        except Exception as exc:
+            logger.warning("Store list query failed on %s: %s", store_table, exc)
+            return []
+
+    def fetch_store_kpis() -> dict[str, dict[str, Any]]:
+        if not sales_table or not sales_store_col:
+            return {}
+        sq = quote_ident(sales_store_col)
+        cust_expr = (
+            f"COUNT(DISTINCT {quote_ident(sales_cust_col)})"
+            if sales_cust_col
+            else "0"
+        )
+        try:
+            res = aws_client.execute_query(
+                f"""
+                SELECT
+                    CAST({sq} AS VARCHAR) AS store_key,
+                    {rev_expr} AS batch_revenue,
+                    {ord_expr} AS total_orders,
+                    {qty_expr} AS units_sold,
+                    {cust_expr} AS total_customers
+                FROM {schema_q}.{quote_ident(sales_table)}
+                WHERE {sq} IS NOT NULL
+                GROUP BY CAST({sq} AS VARCHAR)
+                ORDER BY CAST({sq} AS VARCHAR)
+                """
+            )
+            return {
+                str(r.get("store_key")): {
+                    "batch_revenue": round(float(r.get("batch_revenue") or 0), 2),
+                    "total_orders": int(r.get("total_orders") or 0),
+                    "units_sold": int(r.get("units_sold") or 0),
+                    "total_customers": int(r.get("total_customers") or 0),
+                }
+                for r in res["rows"]
+                if r.get("store_key") is not None
+            }
+        except Exception as exc:
+            logger.warning("Per-store sales KPI query failed: %s", exc)
+            return {}
+
+    def fetch_store_category_sales() -> dict[str, list[dict[str, Any]]]:
+        if not sales_table or not rev_col or not sales_store_col:
+            return {}
+        sq = quote_ident(sales_store_col)
+        try:
+            if cat_col_direct:
+                cat_sql = f"""
+                    SELECT
+                        CAST({sq} AS VARCHAR) AS store_key,
+                        COALESCE({quote_ident(cat_col_direct)}, 'Uncategorized') AS category,
+                        COALESCE(SUM({quote_ident(rev_col)}), 0) AS revenue,
+                        {qty_expr} AS units
+                    FROM {schema_q}.{quote_ident(sales_table)}
+                    WHERE {sq} IS NOT NULL
+                    GROUP BY CAST({sq} AS VARCHAR), COALESCE({quote_ident(cat_col_direct)}, 'Uncategorized')
+                    ORDER BY revenue DESC
+                """
+            elif pk_col and prod_table:
+                pcols = aws_client.get_table_columns(prod_table)
+                p_pk = _pick_col(pcols, ["product_key", "product_id", "id", "sku"])
+                p_cat = _pick_col(pcols, ["category", "category_name", "product_category", "department"])
+                if not (p_pk and p_cat):
+                    return {}
+                qty_join = f"COALESCE(SUM(s.{quote_ident(qty_col)}), 0)" if qty_col else "COUNT(*)"
+                cat_sql = f"""
+                    SELECT
+                        CAST(s.{sq} AS VARCHAR) AS store_key,
+                        COALESCE(p.{quote_ident(p_cat)}, 'Uncategorized') AS category,
+                        COALESCE(SUM(s.{quote_ident(rev_col)}), 0) AS revenue,
+                        {qty_join} AS units
+                    FROM {schema_q}.{quote_ident(sales_table)} s
+                    LEFT JOIN {schema_q}.{quote_ident(prod_table)} p
+                        ON CAST(s.{quote_ident(pk_col)} AS VARCHAR) = CAST(p.{quote_ident(p_pk)} AS VARCHAR)
+                    WHERE s.{sq} IS NOT NULL
+                    GROUP BY CAST(s.{sq} AS VARCHAR), COALESCE(p.{quote_ident(p_cat)}, 'Uncategorized')
+                    ORDER BY revenue DESC
+                """
+            else:
+                return {}
+            cres = aws_client.execute_query(cat_sql)
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for r in cres["rows"]:
+                sk = str(r.get("store_key") or "")
+                if not sk:
+                    continue
+                grouped.setdefault(sk, []).append(
+                    {
+                        "category": str(r.get("category") or "Uncategorized"),
+                        "revenue": round(float(r.get("revenue") or 0), 2),
+                        "units": int(r.get("units") or 0),
+                    }
+                )
+            return grouped
+        except Exception as exc:
+            logger.warning("Per-store category sales query failed: %s", exc)
+            return {}
+
+    def fetch_store_inventory_health() -> dict[str, dict[str, Any]]:
+        if not inv_table:
+            return {}
+        icols = aws_client.get_table_columns(inv_table)
+        inv_store_col = _pick_col(icols, ["store_key", "store_id", "warehouse_id"])
+        inv_pk_col = _pick_col(icols, ["product_key", "product_id", "sku"])
+        stock_col = _pick_col(
+            icols,
+            [
+                "stock_on_hand",
+                "closing_stock",
+                "stock_qty",
+                "on_hand_qty",
+                "quantity_on_hand",
+                "qty_on_hand",
+                "stock",
+                "quantity",
+            ],
+        )
+        reorder_col = _pick_col(icols, ["reorder_level", "reorder_point", "min_stock", "safety_stock"])
+        if not inv_store_col or not stock_col:
+            return {}
+        isq = quote_ident(inv_store_col)
+        sq = quote_ident(stock_col)
+        rq = quote_ident(reorder_col) if reorder_col else "15"
+        sku_expr = f"COUNT(DISTINCT {quote_ident(inv_pk_col)})" if inv_pk_col else "COUNT(*)"
+        try:
+            ires = aws_client.execute_query(
+                f"""
+                SELECT
+                    CAST({isq} AS VARCHAR) AS store_key,
+                    SUM(CASE WHEN COALESCE({sq}, 0) <= 0 THEN 1 ELSE 0 END) AS out_of_stock,
+                    SUM(CASE WHEN COALESCE({sq}, 0) > 0 AND COALESCE({sq}, 0) <= {rq} THEN 1 ELSE 0 END) AS low_stock,
+                    SUM(CASE WHEN COALESCE({sq}, 0) > {rq} THEN 1 ELSE 0 END) AS in_stock,
+                    COALESCE(SUM({sq}), 0) AS total_units,
+                    {sku_expr} AS active_skus
+                FROM {schema_q}.{quote_ident(inv_table)}
+                WHERE {isq} IS NOT NULL
+                GROUP BY CAST({isq} AS VARCHAR)
+                """
+            )
+            return {
+                str(r.get("store_key")): {
+                    "in_stock": int(r.get("in_stock") or 0),
+                    "low_stock": int(r.get("low_stock") or 0),
+                    "out_of_stock": int(r.get("out_of_stock") or 0),
+                    "total_units_on_hand": int(r.get("total_units") or 0),
+                    "active_skus": int(r.get("active_skus") or 0),
+                    "table_present": True,
+                }
+                for r in ires["rows"]
+                if r.get("store_key") is not None
+            }
+        except Exception as exc:
+            logger.warning("Per-store inventory health query failed: %s", exc)
+            return {}
+
+    def fetch_store_daily_trend() -> dict[str, list[dict[str, Any]]]:
+        if not sales_table or not rev_col or not sales_store_col:
+            return {}
+        sq = quote_ident(sales_store_col)
+        try:
+            if date_col:
+                ts_sql = f"""
+                    SELECT
+                        CAST({sq} AS VARCHAR) AS store_key,
+                        TO_CHAR(CAST({quote_ident(date_col)} AS DATE), 'YYYY-MM-DD') AS day,
+                        COALESCE(SUM({quote_ident(rev_col)}), 0) AS revenue,
+                        {ord_expr} AS orders
+                    FROM {schema_q}.{quote_ident(sales_table)}
+                    WHERE {sq} IS NOT NULL AND {quote_ident(date_col)} IS NOT NULL
+                    GROUP BY CAST({sq} AS VARCHAR), CAST({quote_ident(date_col)} AS DATE)
+                    ORDER BY CAST({quote_ident(date_col)} AS DATE) ASC
+                """
+            elif date_key_col and date_table:
+                dcols = aws_client.get_table_columns(date_table)
+                dk_col = _pick_col(dcols, ["date_key"])
+                dv_col = _pick_col(dcols, ["full_date", "date", "calendar_date", "day_date"])
+                if not (dk_col and dv_col):
+                    return {}
+                ts_sql = f"""
+                    SELECT
+                        CAST(s.{sq} AS VARCHAR) AS store_key,
+                        TO_CHAR(CAST(d.{quote_ident(dv_col)} AS DATE), 'YYYY-MM-DD') AS day,
+                        COALESCE(SUM(s.{quote_ident(rev_col)}), 0) AS revenue,
+                        COUNT(*) AS orders
+                    FROM {schema_q}.{quote_ident(sales_table)} s
+                    JOIN {schema_q}.{quote_ident(date_table)} d
+                        ON s.{quote_ident(date_key_col)} = d.{quote_ident(dk_col)}
+                    WHERE s.{sq} IS NOT NULL
+                    GROUP BY CAST(s.{sq} AS VARCHAR), CAST(d.{quote_ident(dv_col)} AS DATE)
+                    ORDER BY CAST(d.{quote_ident(dv_col)} AS DATE) ASC
+                """
+            else:
+                return {}
+            tres = aws_client.execute_query(ts_sql)
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for r in tres["rows"]:
+                sk = str(r.get("store_key") or "")
+                if not sk:
+                    continue
+                grouped.setdefault(sk, []).append(
+                    {
+                        "day": str(r.get("day") or ""),
+                        "revenue": round(float(r.get("revenue") or 0), 2),
+                        "orders": int(r.get("orders") or 0),
+                    }
+                )
+            # Keep last 14 active days per store
+            return {k: v[-14:] for k, v in grouped.items()}
+        except Exception as exc:
+            logger.warning("Per-store daily trend query failed: %s", exc)
+            return {}
+
+    # Run all independent warehouse & per-store queries concurrently on Redshift Data API.
+    with ThreadPoolExecutor(max_workers=10) as pool:
         f_sales = pool.submit(fetch_sales_kpis)
         f_cat = pool.submit(fetch_category_sales)
         f_trend = pool.submit(fetch_daily_trend)
         f_cust = pool.submit(fetch_customer_count)
         f_sku = pool.submit(fetch_sku_count)
         f_inv = pool.submit(fetch_inventory_health)
+        f_stores = pool.submit(fetch_stores)
+        f_skpis = pool.submit(fetch_store_kpis)
+        f_scat = pool.submit(fetch_store_category_sales)
+        f_sinv = pool.submit(fetch_store_inventory_health)
+        f_strend = pool.submit(fetch_store_daily_trend)
 
         sales_row = f_sales.result()
         category_sales = f_cat.result()
@@ -351,6 +606,11 @@ def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
         total_customers = f_cust.result()
         total_skus = f_sku.result()
         inventory_health = f_inv.result()
+        stores_list = f_stores.result()
+        store_kpis_map = f_skpis.result()
+        store_cat_map = f_scat.result()
+        store_inv_map = f_sinv.result()
+        store_trend_map = f_strend.result()
 
     if sales_row:
         kpis["batch_revenue"] = round(float(sales_row.get("batch_revenue") or 0), 2)
@@ -361,11 +621,61 @@ def _compute_batch_dashboard(refresh: bool = False) -> dict[str, Any]:
     kpis["low_stock_count"] = inventory_health["low_stock"]
     kpis["out_of_stock_count"] = inventory_health["out_of_stock"]
 
+    # Merge store catalog with any store_keys discovered directly in sales/inventory
+    known_store_keys = sorted(
+        set(store_kpis_map.keys())
+        | set(store_inv_map.keys())
+        | {s["store_key"] for s in stores_list},
+        key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+    )
+    store_label_map = {s["store_key"]: s["label"] for s in stores_list}
+    stores_final = [
+        {"store_key": sk, "label": store_label_map.get(sk, f"Store #{sk}")}
+        for sk in known_store_keys
+    ]
+
+    by_store: dict[str, dict[str, Any]] = {}
+    for sk in known_store_keys:
+        skpi = store_kpis_map.get(sk, {})
+        sinv = store_inv_map.get(
+            sk,
+            {
+                "in_stock": 0,
+                "low_stock": 0,
+                "out_of_stock": 0,
+                "total_units_on_hand": 0,
+                "active_skus": 0,
+                "table_present": bool(inv_table),
+            },
+        )
+        by_store[sk] = {
+            "kpis": {
+                "batch_revenue": skpi.get("batch_revenue", 0.0),
+                "total_orders": skpi.get("total_orders", 0),
+                "units_sold": skpi.get("units_sold", 0),
+                "total_customers": skpi.get("total_customers", 0),
+                "total_skus": sinv.get("active_skus", 0),
+                "low_stock_count": sinv.get("low_stock", 0),
+                "out_of_stock_count": sinv.get("out_of_stock", 0),
+            },
+            "category_sales": store_cat_map.get(sk, []),
+            "daily_trend": store_trend_map.get(sk, []),
+            "inventory_health": {
+                "in_stock": sinv.get("in_stock", 0),
+                "low_stock": sinv.get("low_stock", 0),
+                "out_of_stock": sinv.get("out_of_stock", 0),
+                "total_units_on_hand": sinv.get("total_units_on_hand", 0),
+                "table_present": bool(inv_table),
+            },
+        }
+
     payload = {
         "kpis": kpis,
         "category_sales": category_sales,
         "daily_trend": daily_trend,
         "inventory_health": inventory_health,
+        "stores": stores_final,
+        "by_store": by_store,
         "table_status": {k: bool(v) for k, v in expected.items()},
         "resolved_tables": {k: v for k, v in expected.items() if v},
         "missing_tables": missing_tables,

@@ -7,6 +7,7 @@ import {
   Loader2,
   Minus,
   PackageOpen,
+  Phone,
   Plus,
   Printer,
   RotateCcw,
@@ -17,6 +18,7 @@ import {
   Store,
   Trash2,
   User,
+  UserPlus,
   Wallet,
   X,
 } from 'lucide-react'
@@ -24,6 +26,26 @@ import { api, formatDateTime, formatINR } from '../api'
 import ReceiptModal from '../components/ReceiptModal'
 
 const DRAFTS_STORAGE_KEY = 'novamart_pos_drafts'
+const CUSTOM_CUSTOMERS_KEY = 'novamart_custom_customers'
+
+function loadCustomCustomers() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_CUSTOMERS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function saveCustomCustomers(list) {
+  try {
+    localStorage.setItem(CUSTOM_CUSTOMERS_KEY, JSON.stringify(list))
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadDrafts() {
   try {
@@ -196,6 +218,130 @@ function DraftsModal({ open, drafts, onResume, onDelete, onClose }) {
   )
 }
 
+function QuickAddCustomerModal({ open, onAdd, onClose }) {
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [error, setError] = useState('')
+  const nameRef = useRef(null)
+
+  useEffect(() => {
+    if (open) {
+      setName('')
+      setPhone('')
+      setError('')
+      setTimeout(() => nameRef.current?.focus(), 60)
+    }
+  }, [open])
+
+  if (!open) return null
+
+  const handleSubmit = (e) => {
+    e.preventDefault()
+    const cleanName = name.trim()
+    const cleanPhone = phone.trim()
+    if (!cleanName) {
+      setError('Customer name is required.')
+      return
+    }
+    onAdd({ name: cleanName, phone: cleanPhone })
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/50 backdrop-blur-[2px] p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Quick Add Customer"
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB]">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF7ED] text-[#F97316]">
+              <UserPlus className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-[14px] font-bold text-[#111827] leading-tight">
+                Quick Add Customer
+              </h3>
+              <p className="text-[10px] text-[#6B7280]">Saved locally as walk-in profile</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#E5E7EB]/60 hover:text-[#111827]"
+            aria-label="Close quick add customer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3">
+          {error && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
+              {error}
+            </div>
+          )}
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#374151]">
+              Name <span className="text-[#EF4444]">*</span>
+            </label>
+            <div className="relative">
+              <User className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9CA3AF]" />
+              <input
+                ref={nameRef}
+                type="text"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (error) setError('')
+                }}
+                placeholder="e.g. Rohan Nair"
+                className="w-full h-9 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-3 text-[13px] text-[#111827] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#374151]">
+              Phone <span className="text-[#9CA3AF] font-normal">(optional)</span>
+            </label>
+            <div className="relative">
+              <Phone className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9CA3AF]" />
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="e.g. 9876543210"
+                className="w-full h-9 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-3 text-[13px] text-[#111827] tabular-nums focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex gap-2 px-4 py-3 border-t border-[#E5E7EB] bg-[#F9FAFB]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-[12px] font-semibold text-[#374151] hover:bg-[#F3F4F6]"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="flex-1 rounded-xl bg-[#F97316] px-3 py-2 text-[12px] font-bold text-white hover:bg-[#EA580C] shadow-sm"
+          >
+            Add Customer
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 export default function POSBilling({ globalSearch, refreshTick, onRefreshingChange }) {
   const initialProducts = api.peekProducts()
   const initialMeta = api.peekPosMeta()
@@ -217,12 +363,15 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
   const [error, setError] = useState('')
 
   const [search, setSearch] = useState('')
+  const searchInputRef = useRef(null)
   const [scanFeedback, setScanFeedback] = useState(null)
   const scanTimerRef = useRef(null)
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [selectedBrand, setSelectedBrand] = useState('All')
 
   // Order / Cart state
+  const [customCustomers, setCustomCustomers] = useState(() => loadCustomCustomers())
+  const [addCustomerOpen, setAddCustomerOpen] = useState(false)
   const [cart, setCart] = useState([])
   const [storeKey, setStoreKey] = useState(() =>
     initialMeta?.stores?.[0]?.store_key !== undefined
@@ -435,10 +584,31 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
     }
   }, [cart])
 
+  const allCustomers = useMemo(
+    () => [...customCustomers, ...customers],
+    [customCustomers, customers],
+  )
+
+  const handleAddCustomer = ({ name, phone }) => {
+    const newCust = {
+      customer_key: `walkin-${Date.now()}`,
+      name,
+      phone,
+      label: phone ? `${name} • ${phone} (Walk-in)` : `${name} (Walk-in)`,
+      isCustom: true,
+    }
+    const next = [newCust, ...customCustomers]
+    setCustomCustomers(next)
+    saveCustomCustomers(next)
+    setCustomerKey(String(newCust.customer_key))
+    setAddCustomerOpen(false)
+    showScanFeedback('success', `Customer added: ${name}`)
+  }
+
   const handleSaveDraft = () => {
     if (cart.length === 0) return
     const selectedStoreObj = stores.find((s) => String(s.store_key) === String(storeKey))
-    const selectedCustObj = customers.find((c) => String(c.customer_key) === String(customerKey))
+    const selectedCustObj = allCustomers.find((c) => String(c.customer_key) === String(customerKey))
     const newDraft = {
       id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       savedAt: new Date().toISOString(),
@@ -491,7 +661,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
     setSubmitError('')
 
     const selectedStoreObj = stores.find((s) => String(s.store_key) === String(storeKey))
-    const selectedCustObj = customers.find((c) => String(c.customer_key) === String(customerKey))
+    const selectedCustObj = allCustomers.find((c) => String(c.customer_key) === String(customerKey))
 
     try {
       const payload = {
@@ -518,6 +688,29 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
       setSubmitting(false)
     }
   }
+
+  // POS keyboard shortcuts: F2 focuses search, F9 triggers Bill & Print.
+  const checkoutRef = useRef(handleCheckout)
+  checkoutRef.current = handleCheckout
+  const hasBlockingModal = Boolean(receipt || draftsOpen || addCustomerOpen)
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (hasBlockingModal) return
+      if (e.key === 'F2') {
+        e.preventDefault()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      } else if (e.key === 'F9') {
+        e.preventDefault()
+        if (cart.length > 0 && !submitting) {
+          checkoutRef.current(true)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [hasBlockingModal, cart.length, submitting])
 
   const showScanFeedback = useCallback((type, message) => {
     setScanFeedback({ type, message })
@@ -565,14 +758,15 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9CA3AF]" />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
                 placeholder="Search by product name, brand, pack size, or SKU (Enter to add)..."
-                className="w-full h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-8 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15"
+                className="w-full h-10 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-12 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#F97316] focus:bg-white focus:ring-2 focus:ring-[#F97316]/15"
               />
-              {search && (
+              {search ? (
                 <button
                   type="button"
                   onClick={() => setSearch('')}
@@ -580,6 +774,13 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
                 >
                   <X className="h-4 w-4" />
                 </button>
+              ) : (
+                <kbd
+                  className="pointer-events-none hidden sm:inline-flex items-center absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-[#D1D5DB] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#6B7280]"
+                  title="Press F2 to focus search"
+                >
+                  F2
+                </kbd>
               )}
             </div>
 
@@ -898,17 +1099,28 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               <label className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280]">
                 <User className="h-3 w-3" /> Customer
               </label>
-              <select
-                value={customerKey}
-                onChange={(e) => setCustomerKey(e.target.value)}
-                className="w-full h-8 rounded-lg border border-[#E5E7EB] bg-white px-2 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
-              >
-                {customers.map((c) => (
-                  <option key={c.customer_key} value={c.customer_key}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center gap-1">
+                <select
+                  value={customerKey}
+                  onChange={(e) => setCustomerKey(e.target.value)}
+                  className="min-w-0 flex-1 h-8 rounded-lg border border-[#E5E7EB] bg-white px-2 text-[12px] font-medium text-[#111827] focus:outline-none focus:border-[#F97316]"
+                >
+                  {allCustomers.map((c) => (
+                    <option key={c.customer_key} value={c.customer_key}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setAddCustomerOpen(true)}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#FED7AA] bg-[#FFF7ED] text-[#F97316] hover:bg-[#F97316] hover:text-white transition-colors"
+                  title="Quick add walk-in customer"
+                  aria-label="Quick add walk-in customer"
+                >
+                  <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1107,6 +1319,7 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               type="button"
               onClick={() => handleCheckout(true)}
               disabled={cart.length === 0 || submitting}
+              title="Complete bill & print receipt (F9)"
               className="inline-flex flex-col items-center justify-center gap-0.5 rounded-xl bg-[#16A34A] px-2 py-2 text-[11px] font-semibold text-white hover:bg-[#15803D] disabled:opacity-45 transition-colors shadow-sm"
             >
               {submitting && autoPrint ? (
@@ -1114,11 +1327,20 @@ export default function POSBilling({ globalSearch, refreshTick, onRefreshingChan
               ) : (
                 <Printer className="h-3.5 w-3.5" />
               )}
-              <span>Bill & Print</span>
+              <span>
+                Bill & Print <span className="opacity-75 text-[9px]">(F9)</span>
+              </span>
             </button>
           </div>
         </div>
       </aside>
+
+      {/* Quick Add Walk-in Customer Modal */}
+      <QuickAddCustomerModal
+        open={addCustomerOpen}
+        onAdd={handleAddCustomer}
+        onClose={() => setAddCustomerOpen(false)}
+      />
 
       {/* Held Carts / Drafts Modal */}
       <DraftsModal

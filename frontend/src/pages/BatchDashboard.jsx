@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Boxes,
@@ -12,6 +12,7 @@ import {
   Package,
   RefreshCw,
   ShoppingCart,
+  Store,
   Users,
   XCircle,
 } from 'lucide-react'
@@ -60,6 +61,7 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
   const [loading, setLoading] = useState(() => !initialData)
   const [error, setError] = useState('')
   const [showDataSources, setShowDataSources] = useState(false)
+  const [selectedStore, setSelectedStore] = useState('ALL')
 
   const loadData = useCallback(
     async (force = false) => {
@@ -93,10 +95,16 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
     loadData(isManualRefresh)
   }, [loadData, refreshTick])
 
-  const kpis = data?.kpis || {}
-  const categorySales = data?.category_sales || []
-  const dailyTrend = data?.daily_trend || []
-  const invHealth = data?.inventory_health || {}
+  const stores = useMemo(() => data?.stores || [], [data])
+  const activeSlice =
+    selectedStore !== 'ALL' && data?.by_store?.[selectedStore]
+      ? data.by_store[selectedStore]
+      : data
+
+  const kpis = activeSlice?.kpis || {}
+  const categorySales = activeSlice?.category_sales || []
+  const dailyTrend = activeSlice?.daily_trend || []
+  const invHealth = activeSlice?.inventory_health || {}
   const tableStatus = data?.table_status || {}
   const resolvedTables = data?.resolved_tables || {}
   const connectedCount = Object.values(tableStatus).filter(Boolean).length
@@ -126,7 +134,23 @@ export default function BatchDashboard({ refreshTick, onRefreshingChange, onNavi
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex items-center">
+            <Store className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#6B7280]" />
+            <select
+              value={selectedStore}
+              onChange={(e) => setSelectedStore(e.target.value)}
+              aria-label="Filter analytics by store"
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-8 pr-3 text-[12px] font-semibold text-[#111827] focus:outline-none focus:border-[#F97316] focus:bg-white max-w-[230px]"
+            >
+              <option value="ALL">All Stores</option>
+              {stores.map((s) => (
+                <option key={s.store_key} value={String(s.store_key)}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </div>
           {onNavigate && canAccessSync && (
             <button
               type="button"
