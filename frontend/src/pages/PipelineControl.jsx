@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowRight,
+  Ban,
   CheckCircle2,
   Clock,
   Loader2,
   Play,
   RefreshCw,
+  Square,
   Workflow,
   XCircle,
 } from 'lucide-react'
@@ -30,7 +32,15 @@ function StatusPill({ status }) {
       </span>
     )
   }
-  if (s === 'FAILED' || s === 'TIMED_OUT' || s === 'ABORTED') {
+  if (s === 'ABORTED' || s === 'STOPPED') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[10px] font-bold text-amber-700">
+        <Ban className="h-3 w-3" />
+        {s}
+      </span>
+    )
+  }
+  if (s === 'FAILED' || s === 'TIMED_OUT') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-red-50 border border-red-200 px-2.5 py-0.5 text-[10px] font-bold text-[#EF4444]">
         <XCircle className="h-3 w-3" />
@@ -53,18 +63,22 @@ function StepNode({ step, index }) {
       ? 'border-[#16A34A] bg-[#F0FDF4]/60'
       : s === 'RUNNING'
         ? 'border-[#F97316] bg-[#FFF7ED]'
-        : s === 'FAILED'
-          ? 'border-[#EF4444] bg-red-50'
-          : 'border-[#E5E7EB] bg-white'
+        : s === 'ABORTED' || s === 'STOPPED'
+          ? 'border-amber-300 bg-amber-50/60'
+          : s === 'FAILED' || s === 'TIMED_OUT'
+            ? 'border-[#EF4444] bg-red-50'
+            : 'border-[#E5E7EB] bg-white'
 
   const numClass =
     s === 'SUCCEEDED'
       ? 'bg-[#16A34A] text-white'
       : s === 'RUNNING'
         ? 'bg-[#F97316] text-white'
-        : s === 'FAILED'
-          ? 'bg-[#EF4444] text-white'
-          : 'bg-[#F3F4F6] text-[#6B7280]'
+        : s === 'ABORTED' || s === 'STOPPED'
+          ? 'bg-amber-500 text-white'
+          : s === 'FAILED' || s === 'TIMED_OUT'
+            ? 'bg-[#EF4444] text-white'
+            : 'bg-[#F3F4F6] text-[#6B7280]'
 
   return (
     <div className={`flex-1 rounded-2xl border-2 p-4 transition-all ${borderClass}`}>
@@ -109,8 +123,11 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
   )
   const [loading, setLoading] = useState(() => !initialData)
   const [starting, setStarting] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [warning, setWarning] = useState('')
 
   const loadStatus = useCallback(
     async (arnOverride, forceRefresh = false) => {
@@ -154,13 +171,22 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
     const isManualRefresh = refreshTick !== lastRefreshTickRef.current
     lastRefreshTickRef.current = refreshTick
     loadStatus(undefined, isManualRefresh)
-  }, [refreshTick]) // Load from cache on mount; hit API only when uncached or explicit manual Refresh.
+  }, [refreshTick])
+
+  const executions = data?.executions || []
+  const selectedExec = data?.selected_execution
+  const runningExecution = executions.find(
+    (ex) => String(ex.status || '').toUpperCase() === 'RUNNING',
+  )
+  const hasRunningExecution = Boolean(runningExecution)
 
   const handleStartPipeline = async () => {
     if (starting || hasRunningExecution) return
     setStarting(true)
+    setConfirmStop(false)
     setError('')
     setNotice('')
+    setWarning('')
     try {
       const res = await api.startPipeline()
       const timeLabel = new Date().toLocaleTimeString('en-IN', {
@@ -178,9 +204,43 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
     }
   }
 
+  const handleStopPipeline = async () => {
+    const targetArn =
+      (selectedExec && String(selectedExec.status).toUpperCase() === 'RUNNING'
+        ? selectedExec.execution_arn
+        : null) || runningExecution?.execution_arn
+
+    if (!targetArn || stopping) return
+
+    setStopping(true)
+    setConfirmStop(false)
+    setError('')
+    setNotice('')
+    setWarning('')
+    try {
+      const res = await api.stopPipeline(targetArn)
+      const timeLabel = new Date().toLocaleTimeString('en-IN', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      })
+      setNotice(`Stop requested at ${timeLabel} • execution aborted`)
+      if (res.glue_warning) {
+        setWarning(res.glue_warning)
+      }
+      setSelectedArn(targetArn)
+      await loadStatus(targetArn, true)
+    } catch (err) {
+      setError(err.message || 'Failed to stop the running sync execution.')
+    } finally {
+      setStopping(false)
+    }
+  }
+
   const handleSelectExecution = (arn) => {
+    setConfirmStop(false)
     setSelectedArn(arn)
-    loadStatus(arn, false)
+    loadStatus(arn, true)
   }
 
   const steps = data?.steps || [
@@ -204,12 +264,6 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
     },
   ]
 
-  const executions = data?.executions || []
-  const selectedExec = data?.selected_execution
-  const hasRunningExecution = executions.some(
-    (ex) => String(ex.status || '').toUpperCase() === 'RUNNING',
-  )
-
   return (
     <div className="space-y-4">
       {/* Header Control Bar */}
@@ -228,7 +282,7 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => loadStatus(selectedArn || undefined, true)}
@@ -238,6 +292,42 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
             <RefreshCw className={`h-3.5 w-3.5 text-[#F97316] ${loading ? 'animate-spin' : ''}`} />
             Refresh Status
           </button>
+
+          {hasRunningExecution && (
+            confirmStop ? (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5">
+                <span className="text-[11px] font-semibold text-red-700 mr-1">Abort run?</span>
+                <button
+                  type="button"
+                  onClick={handleStopPipeline}
+                  disabled={stopping}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#EF4444] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-600 disabled:opacity-60"
+                >
+                  {stopping ? <Loader2 className="h-3 w-3 animate-spin" /> : <Square className="h-3 w-3 fill-white" />}
+                  {stopping ? 'Stopping...' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmStop(false)}
+                  disabled={stopping}
+                  className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#374151] hover:bg-[#F3F4F6]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmStop(true)}
+                disabled={stopping}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-white px-3.5 py-2.5 text-[12px] font-bold text-[#EF4444] hover:bg-red-50 disabled:opacity-60 transition-colors"
+                title="Stop the currently running Step Functions execution (and active Glue runs)"
+              >
+                <Square className="h-3.5 w-3.5 fill-[#EF4444]" />
+                Stop Sync
+              </button>
+            )
+          )}
 
           <button
             type="button"
@@ -264,6 +354,13 @@ export default function PipelineControl({ refreshTick, onRefreshingChange }) {
         <div className="flex items-center gap-2 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-[12px] font-semibold text-[#15803D]">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{notice}</span>
+        </div>
+      )}
+
+      {warning && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[12px] text-amber-800">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+          <span>{warning}</span>
         </div>
       )}
 

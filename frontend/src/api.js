@@ -175,6 +175,14 @@ export const api = {
     clearSessionCacheByPrefix('/api/pipeline/status')
     return res
   },
+  stopPipeline: async (executionArn) => {
+    const res = await request('/api/pipeline/stop', {
+      method: 'POST',
+      body: JSON.stringify({ execution_arn: executionArn }),
+    })
+    clearSessionCacheByPrefix('/api/pipeline/status')
+    return res
+  },
 
   // AI Analytics Chat
   sendChat: (question, mode = 'all') =>

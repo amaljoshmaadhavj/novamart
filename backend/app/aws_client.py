@@ -72,6 +72,7 @@ class NovaMartAWSClient:
         self._redshift_data = None
         self._firehose = None
         self._sfn = None
+        self._glue = None
 
         # In-memory TTL cache for schema discovery to protect Redshift RPU credits.
         self._schema_cache_data: dict[str, list[dict[str, str]]] | None = None
@@ -107,6 +108,16 @@ class NovaMartAWSClient:
                         "stepfunctions", region_name=settings.aws_region
                     )
         return self._sfn
+
+    def _get_glue_client(self):
+        if self._glue is None:
+            with self._lock:
+                if self._glue is None:
+                    settings = get_settings()
+                    self._glue = boto3.client(
+                        "glue", region_name=settings.aws_region
+                    )
+        return self._glue
 
     @staticmethod
     def _wrap_aws_error(exc: Exception, service: str) -> AWSServiceError:
@@ -375,43 +386,117 @@ class NovaMartAWSClient:
         except Exception as exc:
             raise self._wrap_aws_error(exc, "stepfunctions") from exc
 
-    def get_execution_details(self, execution_arn: str) -> dict[str, Any]:
+    def stop_batch_execution(self, execution_arn: str) -> dict[str, Any]:
+        """Stop a running Step Functions execution and best-effort stop active Glue ETL job runs."""
         client = self._get_sfn_client()
         try:
-            desc = client.describe_execution(executionArn=execution_arn)
-            history = client.get_execution_history(
+            response = client.stop_execution(
                 executionArn=execution_arn,
-                maxResults=200,
-                reverseOrder=False,
+                error="USER_CANCELLED",
+                cause="Stopped manually from NovaMart Store Console",
             )
         except Exception as exc:
             raise self._wrap_aws_error(exc, "stepfunctions") from exc
 
-        events = []
-        for ev in history.get("events", []):
-            state_name = None
-            detail = None
-            ev_type = ev.get("type", "")
-            for key in (
-                "stateEnteredEventDetails",
-                "stateExitedEventDetails",
-                "taskFailedEventDetails",
-                "executionFailedEventDetails",
-                "lambdaFunctionFailedEventDetails",
-            ):
-                if key in ev:
-                    detail = ev[key]
-                    state_name = detail.get("name")
-                    break
-            events.append(
-                {
-                    "id": ev.get("id"),
-                    "type": ev_type,
-                    "timestamp": ev["timestamp"].isoformat() if ev.get("timestamp") else None,
-                    "state_name": state_name,
-                    "error": detail.get("error") if isinstance(detail, dict) else None,
-                    "cause": detail.get("cause") if isinstance(detail, dict) else None,
+        glue_jobs = (
+            "novamart_bronze_to_silver",
+            "novamart_silver_to_gold",
+            "novamart_gold_to_redshift",
+        )
+        glue_stopped: list[dict[str, Any]] = []
+        glue_warning: str | None = None
+
+        try:
+            glue = self._get_glue_client()
+            for job_name in glue_jobs:
+                try:
+                    runs_resp = glue.get_job_runs(JobName=job_name, MaxResults=10)
+                    active_ids = [
+                        r["Id"]
+                        for r in runs_resp.get("JobRuns", [])
+                        if r.get("JobRunState") in {"RUNNING", "STARTING", "WAITING"} and r.get("Id")
+                    ]
+                    if active_ids:
+                        glue.batch_stop_job_run(JobName=job_name, JobRunIds=active_ids)
+                        glue_stopped.append({"job_name": job_name, "run_ids": active_ids})
+                except ClientError as exc:
+                    err_code = exc.response.get("Error", {}).get("Code", "ClientError")
+                    if err_code in {"AccessDeniedException", "AccessDenied"}:
+                        glue_warning = (
+                            "Step Functions execution stopped, but IAM user lacks Glue stop permissions "
+                            "(glue:GetJobRuns / glue:BatchStopJobRun)."
+                        )
+                        break
+                    logger.warning("Could not stop Glue job %s (%s): %s", job_name, err_code, exc)
+                except Exception as exc:
+                    logger.warning("Best-effort Glue stop failed for %s: %s", job_name, exc)
+        except Exception as exc:
+            logger.warning("Could not initialize Glue client for best-effort stop: %s", exc)
+
+        return {
+            "execution_arn": execution_arn,
+            "stop_date": response["stopDate"].isoformat() if response.get("stopDate") else None,
+            "glue_jobs_stopped": glue_stopped,
+            "glue_warning": glue_warning,
+        }
+
+    def get_execution_details(self, execution_arn: str) -> dict[str, Any]:
+        client = self._get_sfn_client()
+        try:
+            desc = client.describe_execution(executionArn=execution_arn)
+        except Exception as exc:
+            raise self._wrap_aws_error(exc, "stepfunctions") from exc
+
+        events: list[dict[str, Any]] = []
+        history_unavailable = False
+        try:
+            next_token: str | None = None
+            while True:
+                req: dict[str, Any] = {
+                    "executionArn": execution_arn,
+                    "maxResults": 200,
+                    "reverseOrder": False,
                 }
+                if next_token:
+                    req["nextToken"] = next_token
+                history = client.get_execution_history(**req)
+                for ev in history.get("events", []):
+                    state_name = None
+                    detail = None
+                    ev_type = ev.get("type", "")
+                    for key in (
+                        "stateEnteredEventDetails",
+                        "stateExitedEventDetails",
+                        "taskFailedEventDetails",
+                        "taskAbortedEventDetails",
+                        "taskTimedOutEventDetails",
+                        "executionFailedEventDetails",
+                        "executionAbortedEventDetails",
+                        "lambdaFunctionFailedEventDetails",
+                    ):
+                        if key in ev:
+                            detail = ev[key]
+                            state_name = detail.get("name")
+                            break
+                    events.append(
+                        {
+                            "id": ev.get("id"),
+                            "type": ev_type,
+                            "timestamp": ev["timestamp"].isoformat() if ev.get("timestamp") else None,
+                            "state_name": state_name,
+                            "error": detail.get("error") if isinstance(detail, dict) else None,
+                            "cause": detail.get("cause") if isinstance(detail, dict) else None,
+                        }
+                    )
+                next_token = history.get("nextToken")
+                if not next_token or len(events) >= 1000:
+                    break
+        except Exception as exc:
+            history_unavailable = True
+            logger.warning(
+                "Could not load Step Functions execution history for %s: %s",
+                execution_arn,
+                exc,
             )
 
         return {
@@ -423,6 +508,7 @@ class NovaMartAWSClient:
             "error": desc.get("error"),
             "cause": desc.get("cause"),
             "events": events,
+            "history_unavailable": history_unavailable,
         }
 
 
